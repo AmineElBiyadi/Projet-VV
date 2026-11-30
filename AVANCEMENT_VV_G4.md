@@ -168,13 +168,17 @@ Les changements de code portent uniquement sur les tests :
   vérification de l'état et de la date de fin après relecture ; ajout des
   scénarios d'annulation d'une mission planifiée et de refus d'annulation
   après clôture.
+- `RouteDeviationDetectorTest` : ajout de cinq tests unitaires couvrant le
+  seuil de déviation, les coordonnées absentes, l'absence de trajet et les
+  arrêts sans coordonnées.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
 Java 17 a ensuite été vérifiée par le workflow G4 CI sur le commit `0aa701a` :
 le workflow a réussi et a exécuté les tests puis l'étape de packaging avec
-Temurin Java 17. Ce résultat précède le changement d'isolation ci-dessous ;
-celui-ci reste à valider en CI.
+Temurin Java 17. Ce résultat ne couvre pas les changements ultérieurs
+(isolation, annulation, JaCoCo et tests de détection) ; leur validation en CI
+Java 17 reste à faire après le push.
 
 ## 3. Isolation des données de test
 
@@ -218,38 +222,47 @@ maintenant `./mvnw -B -q verify` et conserve le rapport HTML/XML comme artefact
 GitHub Actions pendant 14 jours. Aucun seuil n'est configuré : la couverture
 est visible, mais ne fait pas échouer le build.
 
-Résultats du `clean verify` local du **30 novembre 2026**, sous Java 21, avec
-H2 et les intégrations externes désactivées. Cette suite contient **24 tests**
-et constitue le point de départ pour mesurer les prochains ajouts :
+Résultats locaux sous Java 21, H2 et avec les intégrations externes désactivées.
+La capture représente le premier `clean verify` (24 tests). Nous avons ensuite
+ajouté cinq tests unitaires pour `RouteDeviationDetector` et relancé la suite
+complète : **29 tests, aucun échec ni test ignoré**.
 
-| Mesure | Point de départ | Après les prochains tests |
+| Mesure | Point de départ (24 tests) | Après `RouteDeviationDetector` (29 tests) |
 |---|---:|---:|
-| Lignes | 538 / 2 068 (**26,0 %**) | À mesurer |
-| Branches | 81 / 569 (**14,2 %**) | À mesurer |
-| Instructions | 2 545 / 9 280 (**27,4 %**) | À mesurer |
-| Méthodes | 109 / 420 (**26,0 %**) | À mesurer |
-| Classes | 50 / 96 (**52,1 %**) | À mesurer |
-| Tests exécutés | 24 | À relever |
+| Lignes | 538 / 2 068 (**26,0 %**) | 569 / 2 068 (**27,5 %**) |
+| Branches | 81 / 569 (**14,2 %**) | 98 / 569 (**17,2 %**) |
+| Instructions | 2 545 / 9 280 (**27,4 %**) | 2 695 / 9 280 (**29,0 %**) |
+| Méthodes | 109 / 420 (**26,0 %**) | 114 / 420 (**27,1 %**) |
+| Classes | 50 / 96 (**52,1 %**) | 52 / 96 (**54,2 %**) |
+| Tests exécutés | 24 | 29 |
 
-![Rapport JaCoCo G4 — couverture de référence avant les prochains tests](service-coordination-transport/figures/fig_5_2_jacoco_baseline.png)
+![Rapport JaCoCo G4 — couverture de référence avant les tests de détection](service-coordination-transport/figures/fig_5_2_jacoco_baseline.png)
 
-*Figure 1 — Vue d'ensemble JaCoCo après le `clean verify` de référence. Elle
-montre notamment les faibles couvertures en instructions/branches du package
-`service.detection` (0 % / 0 %), des contrôleurs (10 % / 0 %) et des intégrations
-(12 % / 4 %).*
+*Capture de référence après le premier `clean verify` : le package
+`service.detection` était alors à 0 % en instructions et en branches ; les
+contrôleurs à 10 % / 0 %, et les intégrations à 12 % / 4 %.*
 
-Les prochaines séries de tests seront choisies à partir de ces zones peu
-couvertes, en vérifiant d'abord les règles métier :
+Le nouveau fichier `RouteDeviationDetectorTest` vérifie cinq cas : point à
+proximité du trajet (pas de déviation), point au-delà du seuil (déviation
+détectée), coordonnées absentes, mission sans trajet et trajet sans arrêt
+géolocalisé. La classe `RouteDeviationDetector` atteint maintenant **96,7 %**
+de lignes et **83,3 %** de branches. Le package `service.detection` passe de
+0 % à **20,4 %** des lignes et **18,5 %** des branches. À l'échelle du projet,
+les lignes progressent de **1,5 point** et les branches de **3 points**. Les
+chiffres ne remplacent pas la vérification des assertions et des règles métier.
 
-1. **Détection (`service.detection`)** : tester les seuils de déviation
-   d'itinéraire et de retard (valeur sous le seuil, au seuil et au-dessus),
-   les données manquantes, puis le cooldown qui doit éviter d'émettre deux
-   fois le même événement. Ajouter ensuite des tests du processeur pour les
-   missions actives/inactives et les statuts de panne G7.
-2. **Intégrations (`integration`)** : tester le décodage et le traitement des
+La suite de tests de détection continuera avec :
+
+1. **`ScheduleDelayDetector`** : proximité d'un arrêt, horaire absent ou
+   correspondant au jour, passage en retard et distinction entre retard dans
+   la tolérance et retard au-delà de la tolérance.
+2. **Cooldown et processeur** : suppression d'une détection répétée, absence
+   de mission `EN_COURS`, détection désactivée et traitement d'un statut de
+   panne G7.
+3. **Intégrations (`integration`)** : tester le décodage et le traitement des
    messages G7/G9, notamment un message valide et les entrées invalides ou
    incomplètes, sans dépendre de services externes réels.
-3. **Contrôleurs (`controller`)** : compléter les parcours API importants
+4. **Contrôleurs (`controller`)** : compléter les parcours API importants
    avec les cas de validation, ressource absente/conflit et relecture après
    écriture, en priorisant les endpoints encore peu exercés.
 
@@ -257,22 +270,22 @@ La couverture JaCoCo indique quelles instructions et branches ont été
 exécutées ; elle ne permet pas, à elle seule, de conclure qu'un comportement
 est correctement testé. Pour comparer honnêtement les résultats, nous
 relancerons `sh mvnw -B clean verify` après chaque série et garderons le même
-code de production autant que possible. Les nouvelles valeurs seront inscrites
-dans la colonne « Après les prochains tests ».
+code de production autant que possible. La couverture actuelle des packages
+`service`, `controller` et `integration` est respectivement de **19,1 %**,
+**10,2 %** et **12,1 %** des lignes.
 
 Le rapport HTML local se trouve dans
-`service-coordination-transport/target/site/jacoco/`. La nouvelle
-configuration Maven/CI et les tests d'annulation restent à pousser pour
-valider leur exécution sur Java 17 et récupérer l'artefact CI.
+`service-coordination-transport/target/site/jacoco/`. Après le push des commits
+JaCoCo et annulation, vérifier leur exécution sur Java 17 et récupérer
+l'artefact CI.
 
 ## Ce qu'il reste à faire
 
-- Pousser la configuration JaCoCo et les scénarios d'annulation ; vérifier le
-  rapport produit par la CI Java 17. Ne pas ajouter de seuil avant d'avoir
-  stabilisé davantage les scénarios.
-- Ajouter des scénarios ciblés aux services et contrôleurs les moins couverts,
-  en commençant par des règles métier importantes plutôt que par le seul
-  pourcentage.
+- Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
+  seuil avant d'avoir stabilisé davantage les scénarios.
+- Continuer les tests de détection (`ScheduleDelayDetector`, cooldown,
+  processeur), puis traiter les intégrations et contrôleurs les moins couverts,
+  en commençant par les règles métier plutôt que par le seul pourcentage.
 - Étudier, selon le temps disponible, les tests d'intégration PostgreSQL,
   Kafka et contrats REST.
 - Mettre à jour le rapport final avec les commandes, les résultats et les
@@ -300,6 +313,9 @@ sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionEnCours_m
 
 # Test d'annulation d'une mission planifiée
 sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#annulerMissionPlanifiee_metAJourStatutEtDateDeFin test
+
+# Tests unitaires du détecteur d'écart d'itinéraire
+sh mvnw -B -Dtest=RouteDeviationDetectorTest test
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
