@@ -134,13 +134,38 @@ ne change pas l'état de la mission. Comme les tests utilisent MockMvc et H2,
 ils ne démontrent pas à eux seuls le comportement avec PostgreSQL réel ou avec
 les microservices voisins.
 
+### Cas nominal : clôturer une mission en cours
+
+Nous avons ajouté `cloturerMissionEnCours_metAJourStatutEtDateDeFin` pour
+couvrir le chemin accepté. Le test crée une mission `EN_COURS`, appelle la
+clôture, puis vérifie la réponse `200`, le statut `CLOTUREE` et la présence de
+`endedAt`. Il relit ensuite la mission et vérifie que le statut et la date de
+fin sont bien enregistrés.
+
+Le premier essai a échoué sur une comparaison exacte de la date : la réponse
+immédiate contenait des nanosecondes, tandis que le retour de la base H2 avait
+une précision à la microseconde. Nous avons vérifié l'écart et adapté
+l'assertion pour tolérer au plus une microseconde, tout en vérifiant que la
+valeur relue correspond à celle renvoyée par la clôture.
+
+Résultats après cette adaptation :
+
+| Exécution | Résultat |
+|---|---|
+| Test nominal seul | 1/1 réussi |
+| Suite G4 complète | 23/23 tests réussis, aucun échec ni test ignoré |
+
+Cette expérience nous rappelle qu'une assertion sur des données temporelles
+doit tenir compte de la précision réellement conservée par la base de test.
+
 ## Changements réalisés
 
 Les changements de code portent uniquement sur les tests :
 
 - `LigneApiIntegrationTest` : l'assertion de liste ne dépend plus de l'ordre ;
 - `MissionVehicleConflictIntegrationTest` : ajout d'un scénario de clôture
-  invalide et de vérification du statut après le refus.
+  invalide avec vérification de l'état conservé, et du chemin nominal avec
+  vérification de l'état et de la date de fin après relecture.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
@@ -148,8 +173,6 @@ Java 17, comme dans la CI, reste à faire.
 
 ## Ce qu'il reste à faire
 
-- Ajouter le scénario positif complémentaire : clôturer une mission `EN_COURS`
-  et vérifier le statut `CLOTUREE` ainsi que la date de fin.
 - Vérifier l'isolation des données de test et choisir un nettoyage adapté.
 - Refaire tourner la suite sous Java 17 et comparer avec la CI.
 - Mesurer la couverture du code avant de décider si JaCoCo et un seuil sont
@@ -172,6 +195,9 @@ sh mvnw -B -Dtest=LigneApiIntegrationTest test
 
 # Nouveau test de clôture invalide
 sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionPlanifiee_retourne400EtConserveLeStatut test
+
+# Test nominal de clôture et de persistance de la date de fin
+sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionEnCours_metAJourStatutEtDateDeFin test
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
