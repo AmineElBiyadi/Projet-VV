@@ -1,0 +1,180 @@
+# Avancement du projet VV — G4
+
+Ce journal raconte le travail réalisé sur les tests du service G4. Nous y
+notons les commandes exécutées, ce qu'elles nous ont appris et les résultats
+obtenus. Il nous servira de base pour rédiger le rapport final.
+
+## Notre objectif
+
+Nous avons choisi le microservice **G4 — Coordination des transports** du
+projet SGITU. Il gère notamment les lignes, les missions de véhicules et leurs
+statuts. Notre objectif est d'étudier les tests existants, de corriger les
+fragilités observées et d'ajouter des tests utiles, sans modifier le
+comportement de l'application sans raison.
+
+## Point de départ
+
+Au début de nos essais, nous avons relevé l'état du dépôt et de l'environnement :
+
+- branche : `feature/vv-g4-tests`
+- commit de départ : `69492e6`
+- Java local : `21.0.13.1`
+- Java configuré dans le workflow G4 : Java 17
+
+Nous avons aussi remarqué que le dépôt contenait déjà des modifications
+locales (`service-coordination-transport/README.md`) et des documents non
+suivis (`ANALYSE_VV_G4.md`, `README_TESTING_PROJECT.md`). Nous les avons
+conservés sans les inclure dans les changements décrits ici.
+
+## 1. Baseline : un test dépendait de l'ordre des données
+
+Depuis `service-coordination-transport`, nous avons lancé la suite existante :
+
+```bash
+sh mvnw -B test
+```
+
+Le wrapper Maven étant appelé par `sh`, il n'est pas nécessaire de modifier
+ses permissions. `-B` lance Maven en mode non interactif.
+
+Résultat initial :
+
+```text
+Tests run: 21, Failures: 1, Errors: 0, Skipped: 0
+LigneApiIntegrationTest.creationLigne_nominal:
+JSON path "$[0].code" expected:<INT-L1> but was:<MIS-L1>
+BUILD FAILURE
+```
+
+Le test créait correctement `INT-L1` : le POST répondait `201`, puis le GET
+renvoyait bien la ligne. L'échec venait de l'assertion qui exigeait que
+`INT-L1` soit le premier élément de la liste.
+
+Pour comprendre pourquoi, nous avons lancé la classe seule :
+
+```bash
+sh mvnw -B -Dtest=LigneApiIntegrationTest test
+```
+
+Résultat : **3 tests réussis, aucun échec**. Dans la suite complète, le test
+`MissionVehicleConflictIntegrationTest` s'exécute avant et crée une ligne
+`MIS-L1`. Les deux classes utilisent le profil de test et la même base H2
+(`jdbc:h2:mem:g4test;DB_CLOSE_DELAY=-1`). La réponse de la liste contenait
+alors `MIS-L1` puis `INT-L1`.
+
+Nous avons vérifié l'implémentation : `LigneService.findAll()` appelle
+`ligneRepository.findAll()` et ne demande ni n'applique de tri. L'API ne
+garantit donc pas que `INT-L1` soit en première position. Le problème se
+trouvait dans l'hypothèse du test, pas dans la création de la ligne.
+
+### Correction et essais
+
+Nous avons d'abord essayé de sélectionner tous les codes avec
+`$[*].code`, mais de comparer le résultat à une chaîne (`"INT-L1"`). Cette
+version passait seule, puis échouait dans la suite complète car la réponse
+contenait deux codes : `["MIS-L1", "INT-L1"]`.
+
+Nous avons remplacé cette comparaison par un matcher Hamcrest qui vérifie que
+la liste **contient** `INT-L1`, sans imposer son ordre :
+
+```java
+jsonPath("$[*].code").value(hasItem("INT-L1"))
+```
+
+Après cette correction :
+
+| Exécution | Résultat |
+|---|---|
+| Classe `LigneApiIntegrationTest` seule | 3/3 tests réussis |
+| Suite complète, première exécution | 21/21 tests réussis |
+| Suite complète, exécution suivante | 21/21 tests réussis |
+
+Cette correction rend le test indépendant de la position de la ligne. Elle ne
+nettoie pas les données entre les tests ; ce point reste une piste d'amélioration
+pour la suite.
+
+## 2. Nouveau test : refuser la clôture d'une mission planifiée
+
+Nous avons ensuite lu le contrôleur, le service, le DTO et l'énumération des
+statuts de mission. Cette lecture a montré que :
+
+- les statuts possibles sont `PLANIFIEE`, `EN_COURS`, `CLOTUREE` et `ANNULEE` ;
+- `MissionService.cloturer()` n'accepte qu'une mission `EN_COURS` ;
+- une clôture demandée depuis `PLANIFIEE` lève `BadRequestException` avant de
+  modifier la mission ;
+- `GlobalExceptionHandler` traduit cette exception en HTTP `400` et en
+  `error: "BAD_REQUEST"` ;
+- le DTO de réponse expose le statut dans le champ JSON `statut`.
+
+À partir de ces règles, nous avons ajouté
+`cloturerMissionPlanifiee_retourne400EtConserveLeStatut` dans
+`MissionVehicleConflictIntegrationTest`. Le test crée une ligne et une mission
+`PLANIFIEE`, tente de la clôturer, puis vérifie :
+
+1. la réponse HTTP est `400` ;
+2. le code d'erreur est `BAD_REQUEST` ;
+3. après relecture, la mission est toujours `PLANIFIEE`.
+
+Commandes lancées :
+
+```bash
+sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionPlanifiee_retourne400EtConserveLeStatut test
+sh mvnw -B test
+```
+
+Résultats :
+
+```text
+Test ciblé : 1 test réussi, aucun échec — BUILD SUCCESS
+Suite complète : 22 tests réussis, aucun échec — BUILD SUCCESS
+```
+
+Ce test vérifie une règle métier négative et confirme que l'opération refusée
+ne change pas l'état de la mission. Comme les tests utilisent MockMvc et H2,
+ils ne démontrent pas à eux seuls le comportement avec PostgreSQL réel ou avec
+les microservices voisins.
+
+## Changements réalisés
+
+Les changements de code portent uniquement sur les tests :
+
+- `LigneApiIntegrationTest` : l'assertion de liste ne dépend plus de l'ordre ;
+- `MissionVehicleConflictIntegrationTest` : ajout d'un scénario de clôture
+  invalide et de vérification du statut après le refus.
+
+Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
+obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
+Java 17, comme dans la CI, reste à faire.
+
+## Ce qu'il reste à faire
+
+- Ajouter le scénario positif complémentaire : clôturer une mission `EN_COURS`
+  et vérifier le statut `CLOTUREE` ainsi que la date de fin.
+- Vérifier l'isolation des données de test et choisir un nettoyage adapté.
+- Refaire tourner la suite sous Java 17 et comparer avec la CI.
+- Mesurer la couverture du code avant de décider si JaCoCo et un seuil sont
+  pertinents.
+- Étudier, selon le temps disponible, les tests d'intégration PostgreSQL,
+  Kafka et contrats REST.
+- Mettre à jour le rapport final avec les commandes, les résultats et les
+  limites observées.
+
+## Reproduction
+
+Depuis le répertoire `service-coordination-transport` :
+
+```bash
+# Suite complète
+sh mvnw -B test
+
+# Test de relecture d'une ligne
+sh mvnw -B -Dtest=LigneApiIntegrationTest test
+
+# Nouveau test de clôture invalide
+sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionPlanifiee_retourne400EtConserveLeStatut test
+```
+
+Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
+sont pas des échecs de tests. Les indicateurs de résultat sont le nombre
+`Failures`, le code de sortie Maven et la ligne `BUILD SUCCESS` ou
+`BUILD FAILURE`.
