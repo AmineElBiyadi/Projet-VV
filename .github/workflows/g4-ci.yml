@@ -36,10 +36,15 @@ jobs:
           java-version: "17"
           cache: maven
 
-      - name: Run tests
+      - name: Test, package, and generate coverage report
         run: |
           chmod +x mvnw
-          ./mvnw -B -q test
+          ./mvnw -B -q verify
 
-      - name: Package (verify build)
-        run: ./mvnw -B -q -DskipTests package
+      - name: Upload JaCoCo report
+        uses: actions/upload-artifact@v4
+        with:
+          name: g4-jacoco-report
+          path: service-coordination-transport/target/site/jacoco/
+          if-no-files-found: error
+          retention-days: 14
