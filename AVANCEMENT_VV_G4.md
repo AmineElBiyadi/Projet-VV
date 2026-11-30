@@ -171,6 +171,9 @@ Les changements de code portent uniquement sur les tests :
 - `RouteDeviationDetectorTest` : ajout de cinq tests unitaires couvrant le
   seuil de déviation, les coordonnées absentes, l'absence de trajet et les
   arrêts sans coordonnées.
+- `CoordinationEventServiceTest` : quinze tests unitaires sur la création,
+  les recherches et filtres, les détections, la panne avec ou sans mission,
+  l'annulation, la publication et les principaux chemins d'erreur.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
@@ -223,18 +226,19 @@ GitHub Actions pendant 14 jours. Aucun seuil n'est configuré : la couverture
 est visible, mais ne fait pas échouer le build.
 
 Résultats locaux sous Java 21, H2 et avec les intégrations externes désactivées.
-La capture représente le premier `clean verify` (24 tests). Nous avons ensuite
-ajouté cinq tests unitaires pour `RouteDeviationDetector` et relancé la suite
-complète : **29 tests, aucun échec ni test ignoré**.
+La capture générale représente le premier `clean verify` (24 tests). Nous
+avons ensuite ajouté cinq tests à `RouteDeviationDetector`, puis complété
+`CoordinationEventService` avec quinze tests. Le dernier `clean verify` passe :
+**44 tests, aucun échec ni test ignoré**.
 
-| Mesure | Point de départ (24 tests) | Après `RouteDeviationDetector` (29 tests) |
-|---|---:|---:|
-| Lignes | 538 / 2 068 (**26,0 %**) | 569 / 2 068 (**27,5 %**) |
-| Branches | 81 / 569 (**14,2 %**) | 98 / 569 (**17,2 %**) |
-| Instructions | 2 545 / 9 280 (**27,4 %**) | 2 695 / 9 280 (**29,0 %**) |
-| Méthodes | 109 / 420 (**26,0 %**) | 114 / 420 (**27,1 %**) |
-| Classes | 50 / 96 (**52,1 %**) | 52 / 96 (**54,2 %**) |
-| Tests exécutés | 24 | 29 |
+| Mesure | Départ (24 tests) | Après `RouteDeviationDetector` (29) | Première série `CoordinationEventService` (33) | Service complété (44) |
+|---|---:|---:|---:|---:|
+| Lignes | 538 / 2 068 (**26,0 %**) | 569 / 2 068 (**27,5 %**) | 604 / 2 068 (**29,2 %**) | 677 / 2 068 (**32,7 %**) |
+| Branches | 81 / 569 (**14,2 %**) | 98 / 569 (**17,2 %**) | 107 / 569 (**18,8 %**) | 113 / 569 (**19,9 %**) |
+| Instructions | 2 545 / 9 280 (**27,4 %**) | 2 695 / 9 280 (**29,0 %**) | 2 838 / 9 280 (**30,6 %**) | 3 199 / 9 280 (**34,5 %**) |
+| Méthodes | 109 / 420 (**26,0 %**) | 114 / 420 (**27,1 %**) | 122 / 420 (**29,0 %**) | 132 / 420 (**31,4 %**) |
+| Classes | 50 / 96 (**52,1 %**) | 52 / 96 (**54,2 %**) | 54 / 96 (**56,2 %**) | 54 / 96 (**56,2 %**) |
+| Tests exécutés | 24 | 29 | 33 | 44 |
 
 ![Rapport JaCoCo G4 — couverture de référence avant les tests de détection](service-coordination-transport/figures/fig_5_2_jacoco_baseline.png)
 
@@ -251,7 +255,78 @@ de lignes et **83,3 %** de branches. Le package `service.detection` passe de
 les lignes progressent de **1,5 point** et les branches de **3 points**. Les
 chiffres ne remplacent pas la vérification des assertions et des règles métier.
 
-La suite de tests de détection continuera avec :
+### Prochaine étape : compléter les tests du package `service`
+
+![Rapport JaCoCo G4 — couverture des classes du package service](service-coordination-transport/figures/fig_5_3_jacoco_service_coverage.png)
+
+*Cette vue détaille le package `com.sgitu.g4.service` avant les tests de
+`CoordinationEventService` : plusieurs services métier, dont
+`CoordinationEventService` et `IncidentImpactService`, apparaissent à 0 %
+d'instructions et de branches. Le package était alors couvert à 19,1 % en
+lignes.*
+
+![Rapport JaCoCo — méthodes restantes avant de compléter CoordinationEventService](service-coordination-transport/figures/fig_5_4_coordination_event_methods_before.png)
+
+*Cette capture intermédiaire (après les quatre premiers tests du service)
+montrait 73 lignes et 13 méthodes manquées, ainsi que six branches manquées
+sur douze.*
+
+Nous avons ensuite ajouté onze tests pour exercer `findAll`, `byType`,
+`byStatus`, la recherche d'un événement présent, les détections retard,
+déviation et panne, l'annulation d'une mission, les garde-fous et l'erreur de
+sérialisation. La couverture de `CoordinationEventService` atteint **100 %**
+des lignes et des branches (**94/94 lignes, 12/12 branches**). Le compteur
+d'instructions est à **95,7 %** (462/483 ; le HTML l'affiche à 95 %) et le
+compteur de méthodes à **84,2 %** (16/19).
+
+![Rapport JaCoCo après les tests de CoordinationEventService](service-coordination-transport/figures/fig_5_5_coordination_event_methods_after.png)
+
+*Résultat après le `clean verify` complet : toutes les lignes et branches sont
+vertes. Les trois seules méthodes manquées sont les lambdas synthétiques
+décrites ci-dessous.*
+
+Voici les **15 tests** de `CoordinationEventServiceTest` et leur objectif :
+
+| Test | Ce qu'il vérifie |
+|---|---|
+| `createUsesDefaultStatusAndOccurredAtAndPublishesEvent` | Valeurs par défaut, sauvegarde, publication et journalisation. |
+| `createUsesRequestedStatusAndOccurredAtForExistingMission` | Statut/date fournis et association à une mission existante. |
+| `createRejectsUnknownMissionWithoutSavingOrPublishing` | Mission absente : erreur et aucune sauvegarde/publication. |
+| `findByIdThrowsWhenEventDoesNotExist` | Erreur lorsqu'un événement recherché est absent. |
+| `findByIdReturnsMappedEventWhenPresent` | Retour correct d'un événement existant. |
+| `listAndFilterMethodsReturnMappedEvents` | Résultats de `findAll`, `byType` et `byStatus`. |
+| `detectDelayPersistsAndPublishesUsingCauseWhenStopIsBlank` | Retard enregistré et cause utilisée comme arrêt de repli. |
+| `detectDelayUsesProvidedStopForNotifications` | Arrêt fourni transmis aux notifications G1/G5. |
+| `detectDelayRejectsUnknownMission` | Détection de retard refusée si la mission n'existe pas. |
+| `detectDeviationPersistsEventAndNotifiesConsumers` | Déviation enregistrée et notifiée à G1/G5/Kafka. |
+| `detectBreakdownPersistsEventWithoutMission` | Panne enregistrée même sans mission associée. |
+| `detectBreakdownLinksExistingMission` | Panne associée à la mission et notification G5. |
+| `cancelMissionEventAnnulsMissionAndPublishesEvent` | Annulation d'une mission active et publication de l'événement. |
+| `cancelMissionEventRejectsClosedMissionWithoutSideEffects` | Refus d'annuler une mission clôturée, sans effets de bord. |
+| `detectionSerializationFailureReturnsBadRequestWithoutSavingEvent` | Erreur JSON retournée sans sauvegarder l'événement. |
+
+Les trois méthodes que JaCoCo laisse manquées sont
+`lambda$cancelMissionEvent$4`, `lambda$detectBreakdown$3` et
+`lambda$detectDeviation$2`. Ce sont des fonctions synthétiques générées par
+Java pour les fournisseurs d'exception de `orElseThrow`, pas des méthodes
+métier publiques. Nous ne créons donc pas de tests visant directement ces
+lignes synthétiques uniquement pour afficher 100 % dans le compteur
+« méthodes » ; les tests appellent les méthodes publiques et vérifient leurs
+résultats. Si un contrat d'erreur précis mérite un test supplémentaire, il
+sera testé via la méthode publique concernée, pas via le nom `lambda$...`.
+Ces tests sont des tests unitaires : dépôts et intégrations sont simulés. Ils
+ne remplacent pas des tests d'intégration avec une vraie base, Kafka ou les
+services G1/G5.
+
+Le package `service` progresse de **19,1 % à 28,4 %** des lignes et de
+**13,7 % à 18,3 %** des branches. À l'échelle du projet, le `clean verify`
+complet atteint **32,7 %** de lignes et **19,9 %** de branches.
+
+Nous poursuivrons service par service avec `IncidentImpactService` (statuts
+G9 et effets associés), puis les autres services métier peu couverts. Chaque
+lot sera testé et mesuré avant de passer au suivant.
+
+Après les services, les prochains lots envisagés sont :
 
 1. **`ScheduleDelayDetector`** : proximité d'un arrêt, horaire absent ou
    correspondant au jour, passage en retard et distinction entre retard dans
@@ -270,8 +345,9 @@ La couverture JaCoCo indique quelles instructions et branches ont été
 exécutées ; elle ne permet pas, à elle seule, de conclure qu'un comportement
 est correctement testé. Pour comparer honnêtement les résultats, nous
 relancerons `sh mvnw -B clean verify` après chaque série et garderons le même
-code de production autant que possible. La couverture actuelle des packages
-`service`, `controller` et `integration` est respectivement de **19,1 %**,
+code de production autant que possible. Après les tests de
+`CoordinationEventService`, la couverture des packages `service`, `controller`
+et `integration` est respectivement de **28,4 %**,
 **10,2 %** et **12,1 %** des lignes.
 
 Le rapport HTML local se trouve dans
@@ -283,9 +359,10 @@ l'artefact CI.
 
 - Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
   seuil avant d'avoir stabilisé davantage les scénarios.
-- Continuer les tests de détection (`ScheduleDelayDetector`, cooldown,
-  processeur), puis traiter les intégrations et contrôleurs les moins couverts,
-  en commençant par les règles métier plutôt que par le seul pourcentage.
+- Continuer service par service avec `IncidentImpactService`, puis les autres
+  services peu couverts. Ensuite, reprendre les tests de détection
+  (`ScheduleDelayDetector`, cooldown, processeur), puis les intégrations et
+  contrôleurs, en privilégiant les règles métier.
 - Étudier, selon le temps disponible, les tests d'intégration PostgreSQL,
   Kafka et contrats REST.
 - Mettre à jour le rapport final avec les commandes, les résultats et les
@@ -316,6 +393,9 @@ sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#annulerMissionPlanifiee_
 
 # Tests unitaires du détecteur d'écart d'itinéraire
 sh mvnw -B -Dtest=RouteDeviationDetectorTest test
+
+# Tests unitaires du service des événements de coordination
+sh mvnw -B -Dtest=CoordinationEventServiceTest test
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
