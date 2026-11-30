@@ -35,13 +35,15 @@ class MissionVehicleConflictIntegrationTest {
 	private static final String VEHICULE_UUID = "00000000-0000-4000-8000-000000000001";
 	private static final String PLANNED_VEHICULE_UUID = "00000000-0000-4000-8000-000000000002";
 	private static final String CLOSING_VEHICULE_UUID = "00000000-0000-4000-8000-000000000003";
+	private static final String CANCELLING_VEHICULE_UUID = "00000000-0000-4000-8000-000000000004";
 	private static final String CONFLICT_LINE_CODE = "MIS-L1";
 	private static final String PLANNED_LINE_CODE = "LIFE-PLAN-1";
 	private static final String CLOSING_LINE_CODE = "LIFE-CLOSE-1";
+	private static final String CANCELLING_LINE_CODE = "LIFE-CANCEL-1";
 	private static final List<String> TEST_VEHICLE_IDS = List.of(
-			VEHICULE_UUID, PLANNED_VEHICULE_UUID, CLOSING_VEHICULE_UUID);
+			VEHICULE_UUID, PLANNED_VEHICULE_UUID, CLOSING_VEHICULE_UUID, CANCELLING_VEHICULE_UUID);
 	private static final List<String> TEST_LINE_CODES = List.of(
-			CONFLICT_LINE_CODE, PLANNED_LINE_CODE, CLOSING_LINE_CODE);
+			CONFLICT_LINE_CODE, PLANNED_LINE_CODE, CLOSING_LINE_CODE, CANCELLING_LINE_CODE);
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -187,6 +189,64 @@ class MissionVehicleConflictIntegrationTest {
 		assertTrue(
 				Duration.between(endedAt, persistedEndedAt).abs().compareTo(Duration.ofNanos(1_000)) <= 0,
 				"Persisted endedAt should match the closure response within H2's microsecond precision");
+
+		mockMvc.perform(post("/api/g4/missions/{missionId}/annuler", missionId))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error").value("BAD_REQUEST"));
+
+		mockMvc.perform(get("/api/g4/missions/{missionId}", missionId))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.statut").value("CLOTUREE"));
+	}
+
+	@Test
+	@WithMockUser(username = "admin.technique", roles = { "G4_ADMIN" })
+	void annulerMissionPlanifiee_metAJourStatutEtDateDeFin() throws Exception {
+		LigneRequest ligne = new LigneRequest();
+		ligne.setCode(CANCELLING_LINE_CODE);
+		ligne.setNom("Ligne lifecycle test");
+		ligne.setActive(true);
+		String ligneBody = mockMvc.perform(post("/api/g4/lignes")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(ligne)))
+				.andExpect(status().isCreated())
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		Long ligneId = objectMapper.readTree(ligneBody).get("id").asLong();
+
+		MissionRequest request = missionRequest(
+				ligneId, CANCELLING_VEHICULE_UUID, StatutMission.PLANIFIEE);
+		String missionBody = mockMvc.perform(post("/api/g4/missions")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(request)))
+				.andExpect(status().isCreated())
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		Long missionId = objectMapper.readTree(missionBody).get("id").asLong();
+
+		String cancelBody = mockMvc.perform(post("/api/g4/missions/{missionId}/annuler", missionId))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.statut").value("ANNULEE"))
+				.andExpect(jsonPath("$.endedAt").isNotEmpty())
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		Instant endedAt = Instant.parse(objectMapper.readTree(cancelBody).get("endedAt").asText());
+
+		String persistedMission = mockMvc.perform(get("/api/g4/missions/{missionId}", missionId))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.statut").value("ANNULEE"))
+				.andExpect(jsonPath("$.endedAt").isNotEmpty())
+				.andReturn()
+				.getResponse()
+				.getContentAsString();
+		Instant persistedEndedAt = Instant.parse(objectMapper.readTree(persistedMission).get("endedAt").asText());
+
+		assertTrue(
+				Duration.between(endedAt, persistedEndedAt).abs().compareTo(Duration.ofNanos(1_000)) <= 0,
+				"Persisted endedAt should match the cancellation response within H2's microsecond precision");
 	}
 
 	private static MissionRequest missionRequest(Long ligneId, String vehiculeId, StatutMission statut) {
