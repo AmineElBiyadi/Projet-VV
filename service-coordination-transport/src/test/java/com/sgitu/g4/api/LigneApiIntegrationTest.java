@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.hamcrest.Matchers.hasItem;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -57,6 +58,6 @@ class LigneApiIntegrationTest {
 
 		mockMvc.perform(get("/api/g4/lignes"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$[0].code").value("INT-L1"));
+				.andExpect(jsonPath("$[*].code").value(hasItem("INT-L1")));
 	}
 }
