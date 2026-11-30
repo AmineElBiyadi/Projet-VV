@@ -169,12 +169,41 @@ Les changements de code portent uniquement sur les tests :
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
-Java 17, comme dans la CI, reste à faire.
+Java 17 a ensuite été vérifiée par le workflow G4 CI sur le commit `0aa701a` :
+le workflow a réussi et a exécuté les tests puis l'étape de packaging avec
+Temurin Java 17. Ce résultat précède le changement d'isolation ci-dessous ;
+celui-ci reste à valider en CI.
+
+## 3. Isolation des données de test
+
+Le profil de test conserve la base H2 en mémoire tant que le contexte Spring
+reste ouvert (`DB_CLOSE_DELAY=-1`). Les tests d'API créaient des lignes et des
+missions sans les supprimer. Cela laissait des données entre les tests et
+pouvait rendre leur résultat dépendant de l'ordre d'exécution.
+
+Nous avons ajouté un nettoyage `@AfterEach` aux deux classes qui créent des
+données par MockMvc : `LigneApiIntegrationTest` supprime sa ligne de test ;
+`MissionVehicleConflictIntegrationTest` supprime les missions associées à ses
+identifiants de véhicule, ses lignes de test et les journaux d'audit persistés
+pendant ses scénarios. Les requêtes API restent ainsi dans leurs transactions
+de service normales : les tests peuvent encore vérifier une relecture après
+écriture avant que le nettoyage ne soit exécuté.
+
+Nous avons envisagé `@Transactional` au niveau des tests, mais écarté cette
+option : les appels MockMvc et la relecture seraient restés dans la même
+transaction de test, ce qui aurait affaibli la vérification de la persistance
+après écriture. Les missions et lignes sont supprimées par leurs identifiants
+de test ; les journaux d'audit persistés sont vidés dans cette base H2 dédiée.
+Le tampon de logs en mémoire n'est pas réinitialisé, mais aucun test actuel ne
+vérifie son contenu. Les intégrations externes restent désactivées dans ce
+profil.
+
+Après ce changement, les deux classes d'API qui écrivent des données passent
+ensemble : **7/7 tests réussis**. La suite complète passe : **23/23 tests
+réussis, aucun échec ni test ignoré**.
 
 ## Ce qu'il reste à faire
 
-- Vérifier l'isolation des données de test et choisir un nettoyage adapté.
-- Refaire tourner la suite sous Java 17 et comparer avec la CI.
 - Mesurer la couverture du code avant de décider si JaCoCo et un seuil sont
   pertinents.
 - Étudier, selon le temps disponible, les tests d'intégration PostgreSQL,
@@ -192,6 +221,9 @@ sh mvnw -B test
 
 # Test de relecture d'une ligne
 sh mvnw -B -Dtest=LigneApiIntegrationTest test
+
+# Tests API qui créent des données et les nettoient ensuite
+sh mvnw -B -Dtest=LigneApiIntegrationTest,MissionVehicleConflictIntegrationTest test
 
 # Nouveau test de clôture invalide
 sh mvnw -B -Dtest=MissionVehicleConflictIntegrationTest#cloturerMissionPlanifiee_retourne400EtConserveLeStatut test
