@@ -198,6 +198,17 @@
 					<xmlOutput>true</xmlOutput>
 				</configuration>
 			</plugin>
+			<!-- Analyse du code source (PMD) et code dupliqué (CPD), lancées à la demande -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-pmd-plugin</artifactId>
+				<version>3.28.0</version>
+				<configuration>
+					<rulesets>
+						<ruleset>/rulesets/java/quickstart.xml</ruleset>
+					</rulesets>
+				</configuration>
+			</plugin>
 		</plugins>
 	</build>
 </project>

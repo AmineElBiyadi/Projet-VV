@@ -185,6 +185,8 @@ Les changements de code portent uniquement sur les tests :
   demande, sans effet sur `verify` ni sur la CI.
 - `pom.xml` : ajout du plugin SpotBugs (analyse statique, partie 8), lui aussi
   lancé uniquement à la demande.
+- `pom.xml` : ajout du plugin PMD avec le jeu de règles `quickstart` et sa
+  détection de code dupliqué CPD (partie 9), lancés uniquement à la demande.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2, sauf la mesure de la
@@ -873,6 +875,202 @@ le code écrit à la main. L'annotation a un autre effet : JaCoCo s'en sert
 `lombok.config` ne doit donc pas rester dans le projet, sous peine de fausser
 aussi les mesures de la partie 4.
 
+## 9. Analyse du code source avec PMD
+
+### Ce que PMD apporte par rapport à SpotBugs
+
+SpotBugs lit le bytecode compilé et cherche surtout des bugs. PMD lit le
+**code source** et applique des règles plus larges : bonnes pratiques, style,
+conception, erreurs fréquentes. Le même plugin Maven fournit aussi **CPD**
+(*Copy/Paste Detector*), qui repère le code dupliqué. Utiliser les deux outils
+permet aussi de voir si leurs résultats se recoupent.
+
+### Mise en place
+
+Nous avons ajouté au `pom.xml` le plugin `maven-pmd-plugin` `3.28.0` (PMD
+7.17.0), lui aussi sans phase Maven. Sans configuration, le plugin applique un
+petit jeu de règles par défaut : sur ce projet, il ne relevait que **3
+violations**, toutes de style (2 imports inutiles, 1 paire de parenthèses
+inutile). Nous avons donc choisi le jeu `quickstart`, recommandé par l'équipe
+PMD comme point de départ (environ 200 règles) :
+
+```xml
+<rulesets>
+    <ruleset>/rulesets/java/quickstart.xml</ruleset>
+</rulesets>
+```
+
+Contrairement au seuil de SpotBugs, le jeu de règles ne peut pas être choisi
+en ligne de commande : il doit figurer dans le `pom.xml`.
+
+Commandes, depuis `service-coordination-transport` :
+
+```bash
+sh mvnw -B clean compile pmd:pmd
+xdg-open target/reports/pmd.html
+```
+
+### Résultat : 41 violations dans 27 fichiers
+
+| Règle | Catégorie | Priorité | Nombre |
+|---|---|---:|---:|
+| `GuardLogStatement` | Bonnes pratiques | 2 | 19 |
+| `PreserveStackTrace` | Bonnes pratiques | 3 | 7 |
+| `UnnecessaryAnnotationValueElement` | Style | 3 | 6 |
+| `UseLocaleWithCaseConversions` | Erreurs fréquentes | 3 | 3 |
+| `UnnecessaryImport` | Style | 4 | 2 |
+| `MethodNamingConventions` | Style | 1 | 1 |
+| `UseUtilityClass` | Conception | 3 | 1 |
+| `LambdaCanBeMethodReference` | Style | 3 | 1 |
+| `UselessParentheses` | Style | 4 | 1 |
+
+Le rapport HTML classe les violations par priorité, de 1 (la plus haute) à 4.
+
+### Priorité 1 : un faux positif
+
+![PMD — priorité 1 et début de la priorité 2](service-coordination-transport/figures/fig_9_1_pmd_priority1_2.png)
+
+*La seule violation de priorité 1 porte sur le nom
+`existsByVehiculeIdAndLigne_IdAndStatut` dans `AffectationRepository`.*
+
+PMD signale le tiret bas, contraire aux conventions de nommage Java. Mais ce
+nom suit la convention de **Spring Data**, qui construit la requête SQL à
+partir du nom de la méthode : `Ligne_Id` désigne l'identifiant de la ligne
+associée. Renommer la méthode casserait la requête. **Verdict : faux
+positif.** La priorité attribuée par l'outil ne reflète donc pas toujours
+l'importance réelle.
+
+### Priorité 2 : journalisation non protégée (19 violations)
+
+![PMD — suite des violations GuardLogStatement](service-coordination-transport/figures/fig_9_2_pmd_guardlog.png)
+
+*Les 19 violations de priorité 2 sont toutes des `GuardLogStatement`.*
+
+La règle demande d'entourer chaque appel de journalisation d'un test du niveau
+actif (`if (log.isDebugEnabled())`), pour ne pas calculer les arguments d'un
+message qui ne sera pas écrit. Nous avons relevé le niveau des 19 appels : 12
+`warn`, 5 `info`, 1 `error` et 1 `debug`. La configuration du projet
+journalise à partir du niveau `INFO` (`logging.level.root: INFO`) : 18 des 19
+messages sont donc toujours écrits, et le test serait inutile. **Verdict :
+négligeable.**
+
+### Priorité 3 : traces d'exception perdues et faux positifs
+
+![PMD — début de la priorité 3](service-coordination-transport/figures/fig_9_3_pmd_priority3.png)
+
+*Début de la priorité 3 : `UseUtilityClass`, `LambdaCanBeMethodReference` et
+`UnnecessaryAnnotationValueElement`.*
+
+- `UseUtilityClass` sur `G4Application` : la classe principale de Spring Boot
+  doit pouvoir être instanciée par Spring. **Verdict : faux positif.**
+- `LambdaCanBeMethodReference` et `UnnecessaryAnnotationValueElement` (7
+  violations) : écritures plus courtes possibles. **Verdict : style.**
+
+![PMD — violations PreserveStackTrace](service-coordination-transport/figures/fig_9_4_pmd_preserve_stacktrace.png)
+
+*Les violations `PreserveStackTrace` : une exception est attrapée puis
+remplacée par une nouvelle, sans conserver l'originale.*
+
+`PreserveStackTrace` (7 violations) signale une exception attrapée puis
+remplacée par une `BadRequestException` qui ne garde pas l'exception
+d'origine : sa trace, qui indique où et pourquoi l'erreur s'est produite, est
+perdue. Nous avons lu les sept cas :
+
+| Cas | Nombre | Verdict |
+|---|---:|---|
+| Identifiant mal formé (`G3UserClient` : `chauffeurId` non numérique ; `VehiculeReferentielService` : UUID invalide) | 2 | **Acceptable** : l'erreur vient de la requête, et le message suffit. |
+| G7 injoignable (`G7VehicleClient`, 2 cas) | 2 | **Vrai problème** : la cause est perdue, et une panne de G7 est renvoyée comme HTTP `400`, c'est-à-dire comme une erreur du client. |
+| Échec de sérialisation JSON (`CoordinationEventService`, `IncidentImpactService`) | 2 | **Vrai problème** : erreur interne au service, perdue et renvoyée comme HTTP `400`. |
+| Suppression d'un arrêt (`ArretService`) | 1 | **Vrai problème** : `catch (Exception)` remplace toute erreur, même une panne de base, par « référencé ? ». |
+
+La cause commune se trouve dans `BadRequestException` : elle n'a qu'un
+constructeur avec un message, sans paramètre pour l'exception d'origine. Même
+en le voulant, le code ne pourrait pas conserver la trace.
+
+### Recoupement avec SpotBugs et priorité 4
+
+![PMD — conversions de casse et priorité 4](service-coordination-transport/figures/fig_9_5_pmd_locale_priority4.png)
+
+*Les 3 `UseLocaleWithCaseConversions` et les 3 violations de priorité 4.*
+
+Les 3 violations `UseLocaleWithCaseConversions` désignent exactement les trois
+appels `toUpperCase()` sans locale trouvés par SpotBugs (partie 8). Deux
+outils différents, l'un sur le bytecode, l'autre sur le source, aboutissent
+au même défaut : cela renforce le diagnostic. Les 3 violations de priorité 4
+(imports inutiles, parenthèses inutiles) relèvent du style.
+
+### Bilan PMD
+
+| Verdict | Violations | Nombre |
+|---|---|---:|
+| Vrai problème | `PreserveStackTrace` (5 cas), `toUpperCase()` sans locale (3, déjà vus par SpotBugs) | 8 |
+| Acceptable ou négligeable | `PreserveStackTrace` (2 cas), `GuardLogStatement` (19) | 21 |
+| Faux positif | `MethodNamingConventions`, `UseUtilityClass` | 2 |
+| Style | imports, parenthèses, annotations, lambda | 10 |
+
+PMD produit plus d'alertes que SpotBugs (41 contre 11), mais une part plus
+faible est utile : 8 sur 41. Il apporte surtout un point que SpotBugs n'avait
+pas relevé : la perte des causes d'erreur, qui gênerait le diagnostic d'une
+panne en production. Ses faux positifs viennent, comme pour SpotBugs, des
+conventions des frameworks (Spring Data, Spring Boot) que l'outil ne connaît
+pas.
+
+### Code dupliqué avec CPD
+
+CPD compare le code source par suites de *tokens* (mots-clés, noms,
+symboles) et signale les blocs identiques. Par défaut, un bloc doit compter au
+moins 100 tokens, soit une dizaine de lignes.
+
+```bash
+sh mvnw -B pmd:cpd
+xdg-open target/reports/cpd.html
+```
+
+![CPD — bloc dupliqué dans HoraireService](service-coordination-transport/figures/fig_9_6_cpd_horaire.png)
+
+*CPD trouve un seul bloc dupliqué : 11 lignes (121 tokens), présentes aux
+lignes 32 et 76 de `HoraireService`.*
+
+Le bloc apparaît dans `create` et dans `update`. Il recherche le trajet, puis
+l'arrêt s'il est fourni, vérifie que l'arrêt appartient à la même ligne que le
+trajet et valide le jour de la semaine. C'est une **règle métier écrite deux
+fois** : si elle change, il faudra la modifier aux deux endroits, sinon la
+création et la modification d'un horaire n'appliqueront plus la même règle.
+**Verdict : vrai positif**, qui concerne la maintenabilité. Une méthode privée
+commune aux deux opérations supprimerait la duplication.
+
+Nous avons aussi abaissé le seuil à 50 tokens
+(`sh mvnw -B pmd:cpd -DminimumTokens=50`). CPD trouve alors **8 blocs**,
+93 lignes au total. En plus du bloc de `HoraireService`, ce sont surtout des
+répétitions attendues dans les entités JPA : les mêmes déclarations de champs
+et le même horodatage `createdAt` / `updatedAt` (`@PrePersist`, `@PreUpdate`),
+répété dans 7 entités. Les autres blocs sont de courts extraits de 5 à 10
+lignes, par exemple le début commun des deux détecteurs
+(`RouteDeviationDetector`, `ScheduleDelayDetector`). Le seuil par défaut est
+donc adapté à ce projet : il ne fait ressortir que la duplication qui compte.
+
+### Bilan de l'analyse statique
+
+| Outil | Ce qu'il analyse | Alertes | Utiles |
+|---|---|---:|---:|
+| SpotBugs (partie 8) | Bytecode : bugs probables | 11 | 8 |
+| PMD, `quickstart` | Source : bonnes pratiques, style, conception | 41 | 8 |
+| CPD | Source : code dupliqué | 1 | 1 |
+
+Ici, « utiles » regroupe les vrais défauts, les problèmes de conception et les
+redondances à discuter.
+
+Par rapport aux tests, l'analyse statique a trois avantages : elle couvre
+tout le code, y compris les 60 % que les tests n'exécutent pas ; elle se met
+en place en quelques minutes ; et elle a trouvé des défauts qu'aucun test
+n'avait révélés (`lineCode`, conversions de casse, causes d'erreur perdues,
+règle dupliquée). Ses limites sont tout aussi nettes : elle ne sait pas si un
+défaut peut réellement se produire, elle ignore les conventions des
+frameworks, et chaque alerte demande une lecture du code. Elle complète donc
+les tests sans les remplacer. Comme dans le reste du projet, nous n'avons pas
+modifié le code de production : les défauts sont documentés, et leur
+correction relève de l'équipe G4.
+
 ### Bilan des 11 alertes
 
 | Verdict | Alertes | Nombre |
@@ -901,7 +1099,6 @@ code avant de conclure.
 - Vérifier sur PostgreSQL réel (Testcontainers), avec le script SQL du
   projet, le comportement d'un message reçu deux fois et d'un `RESOLU` après
   un `CONFIRME` de même référence.
-- Ajouter PMD et sa détection de code dupliqué (CPD).
 - Si le temps le permet, couvrir les cinq mutants PIT sans couverture
   (véhicule absent, erreur de sérialisation, `orElseThrow`).
 - Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
@@ -956,6 +1153,12 @@ sh mvnw -B spotbugs:gui
 
 # SpotBugs avec les alertes de faible priorité
 sh mvnw -B clean compile spotbugs:spotbugs -Dspotbugs.threshold=Low
+
+# Analyse du code source (PMD), rapport dans target/reports/pmd.html
+sh mvnw -B clean compile pmd:pmd
+
+# Code dupliqué (CPD), rapport dans target/reports/cpd.html
+sh mvnw -B pmd:cpd
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
