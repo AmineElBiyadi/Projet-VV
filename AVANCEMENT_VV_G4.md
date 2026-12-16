@@ -179,6 +179,8 @@ Les changements de code portent uniquement sur les tests :
 - `IncidentImpactServiceTest` et `CoordinationEventServiceTest` : assertions
   ajoutées sur le journal de supervision et le `payloadJson` après l'analyse
   PIT (partie 6).
+- `IncidentImpactServiceTest` : test de caractérisation d'un même message G9
+  reçu deux fois (partie 7).
 - `pom.xml` : ajout du plugin PIT (mutation testing), lancé uniquement à la
   demande, sans effet sur `verify` ni sur la CI.
 
@@ -407,9 +409,9 @@ sérialisation JSON et à quelques cas limites (véhicule absent, par exemple).
 les services G5, G7 et G9. À la lecture du code, `recordFromG9Kafka` ne
 vérifie pas si la référence G9 a déjà été enregistrée : un même message reçu
 deux fois créerait deux impacts et renverrait l'alerte G5.
-`findByG9ReferenceIncident` existe dans le dépôt mais n'est pas utilisé. Ce cas
-n'est pas encore testé ; nous devons demander à l'équipe si ce comportement
-est voulu avant de modifier le code.
+`findByG9ReferenceIncident` existe dans le dépôt mais n'est pas utilisé. La
+partie 7 décrit ce comportement par un test ; nous devons encore demander à
+l'équipe s'il est voulu avant de modifier le code.
 
 Nous poursuivrons avec les autres services métier peu couverts. Chaque lot
 sera testé et mesuré avant de passer au suivant.
@@ -604,6 +606,77 @@ désormais les erreurs qu'on y introduit. Les cinq mutants restants ne sont
 exécutés par aucun test (fournisseurs d'exception `orElseThrow`, véhicule
 absent, erreur de sérialisation). Nous ne les avons pas ciblés dans ce lot.
 
+## 7. Message G9 reçu deux fois : test de caractérisation
+
+### Le problème
+
+En lisant `IncidentImpactService` (partie 5), nous avions noté que
+`recordFromG9Kafka` enregistre un nouvel impact pour chaque message reçu, sans
+vérifier si la référence G9 est déjà connue. Le dépôt propose pourtant
+`findByG9ReferenceIncident`, qu'aucun code n'appelle. Or un même message peut
+arriver deux fois : Kafka peut le redélivrer, G9 peut le renvoyer. Le service
+créerait alors deux impacts et enverrait deux alertes G5 aux usagers.
+
+### Le test
+
+Nous avons ajouté `memeMessageConfirmeRecuDeuxFoisEstTraiteDeuxFois` à
+`IncidentImpactServiceTest`, en réutilisant les simulations Mockito de la
+classe. Le test envoie deux fois le même message `CONFIRME`, puis vérifie :
+
+1. deux impacts sont enregistrés, tous deux avec la référence `REF-1` ;
+2. l'alerte G5 est envoyée deux fois ;
+3. le véhicule est signalé deux fois en incident ;
+4. `findByG9ReferenceIncident` n'est jamais appelé.
+
+C'est un **test de caractérisation** : il décrit le comportement actuel, pas
+le comportement souhaité. Nous ne savons pas encore si le doublon est voulu, et
+notre objectif n'est pas de modifier le code de production sans l'accord de
+l'équipe. Nous avons écarté l'autre option, qui consistait à écrire le
+comportement attendu (un seul impact, une seule alerte) et à désactiver le test
+avec `@Disabled` : un test désactivé n'est plus exécuté et ne signale plus
+rien. Le test de caractérisation, lui, échouera le jour où le comportement
+change, ce qui obligera à le revoir consciemment.
+
+Commandes lancées depuis `service-coordination-transport`, cette fois sous
+Java 21.0.13.1 :
+
+```bash
+sh mvnw -B -Dtest='IncidentImpactServiceTest#memeMessageConfirmeRecuDeuxFoisEstTraiteDeuxFois' test
+sh mvnw -B clean verify
+```
+
+Résultats :
+
+```text
+Test ciblé : Tests run: 1, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS
+Suite complète : Tests run: 56, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS
+```
+
+### Ce que le test ne montre pas
+
+Les dépôts sont simulés : le test montre que le service ne se protège pas
+contre le doublon, mais pas ce que fait une vraie base. En cherchant comment la
+table est créée, nous avons trouvé une incohérence :
+
+- le script `src/main/resources/db/postgresql-mission-incident-impacts.sql`
+  crée un **index unique** sur `g9_reference_incident` ;
+- l'entité `MissionIncidentImpact` ne déclare pas cette contrainte ;
+- les tests construisent le schéma H2 à partir de l'entité
+  (`ddl-auto: create-drop`) : il n'y a donc pas d'index unique en test ;
+- aucun élément du projet n'applique ce script automatiquement (ni
+  `spring.sql.init`, ni montage Docker ou Kubernetes) ; par défaut, la
+  configuration principale laisse Hibernate créer la table depuis l'entité
+  (`ddl-auto: update`).
+
+Le comportement dépend donc de la façon dont la base a été créée. Avec l'index,
+le second enregistrement devrait échouer ; comme les identifiants sont générés
+en `IDENTITY`, l'insertion est exécutée dès `save`, donc avant l'alerte G5.
+Mais si G9 réutilise la même référence quand le statut d'un incident passe de
+`CONFIRME` à `RESOLU`, le message `RESOLU` serait lui aussi refusé et le
+véhicule resterait signalé en incident. Ces hypothèses, tirées de la lecture du
+code, ne peuvent être vérifiées que sur PostgreSQL : c'est l'objet de l'étape
+suivante.
+
 ## Ce qu'il reste à faire
 
 - Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
@@ -611,7 +684,12 @@ absent, erreur de sérialisation). Nous ne les avons pas ciblés dans ce lot.
 - Refaire la mesure sous Java 17/21 (le dernier `clean verify` local a
   utilisé Java 25).
 - Demander à l'équipe si l'enregistrement en double d'un même message G9 est
-  voulu.
+  voulu (comportement décrit par un test, partie 7).
+- Vérifier sur PostgreSQL réel (Testcontainers), avec le script SQL du
+  projet, le comportement d'un message reçu deux fois et d'un `RESOLU` après
+  un `CONFIRME` de même référence.
+- Ajouter une analyse statique du code (SpotBugs, puis PMD et sa détection de
+  code dupliqué CPD).
 - Si le temps le permet, couvrir les cinq mutants PIT sans couverture
   (véhicule absent, erreur de sérialisation, `orElseThrow`).
 - Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
@@ -653,6 +731,9 @@ sh mvnw -B -Dtest=CoordinationEventServiceTest test
 
 # Tests unitaires du service d'impact des incidents G9
 sh mvnw -B -Dtest=IncidentImpactServiceTest test
+
+# Test de caractérisation : même message G9 reçu deux fois
+sh mvnw -B -Dtest='IncidentImpactServiceTest#memeMessageConfirmeRecuDeuxFoisEstTraiteDeuxFois' test
 
 # Mutation testing (PIT) sur IncidentImpactService et CoordinationEventService
 sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage

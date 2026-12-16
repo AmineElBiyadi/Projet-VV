@@ -21,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -129,6 +130,31 @@ class IncidentImpactServiceTest {
 		verifyNoInteractions(g5, vehicules);
 		// Sans action réseau, l'entrée de journal est la seule trace du traitement.
 		verify(logs).add(eq(niveau), eq("INCIDENT-G9"), contains(trace));
+	}
+
+	/*
+	 * Test de caractérisation : il décrit le comportement actuel, pas le
+	 * comportement souhaité. Un même message G9 reçu deux fois (rejeu Kafka,
+	 * doublon envoyé par G9) n'est pas reconnu : le service ne consulte pas
+	 * findByG9ReferenceIncident, enregistre deux impacts et envoie deux alertes
+	 * G5. Comportement à confirmer avec l'équipe G4 avant toute correction.
+	 */
+	@Test
+	void memeMessageConfirmeRecuDeuxFoisEstTraiteDeuxFois() {
+		echoSave();
+		missions(mission(2L, StatutMission.EN_COURS));
+		G9IncidentKafkaMessage message = message("CONFIRME");
+
+		service.recordFromG9Kafka(message, "raw");
+		service.recordFromG9Kafka(message, "raw");
+
+		ArgumentCaptor<MissionIncidentImpact> saved = ArgumentCaptor.forClass(MissionIncidentImpact.class);
+		verify(impactRepository, times(2)).save(saved.capture());
+		assertEquals(List.of("REF-1", "REF-1"),
+				saved.getAllValues().stream().map(MissionIncidentImpact::getG9ReferenceIncident).toList());
+		verify(g5, times(2)).postIncidentConfirmed("L1", "Panne moteur");
+		verify(vehicules, times(2)).markIncidentFromG9("BUS-1");
+		verify(impactRepository, never()).findByG9ReferenceIncident(any());
 	}
 
 	@Test
