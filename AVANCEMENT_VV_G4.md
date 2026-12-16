@@ -176,6 +176,8 @@ Les changements de code portent uniquement sur les tests :
 - `IncidentImpactServiceTest` : neuf méthodes (onze exécutions) sur les
   statuts G9 `CONFIRME`, `RESOLU`, `REJETE` et inconnu, les entrées invalides,
   la demande manuelle et les consultations.
+- `pom.xml` : ajout du plugin PIT (mutation testing), lancé uniquement à la
+  demande, sans effet sur `verify` ni sur la CI.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2, sauf la mesure de la
@@ -438,6 +440,127 @@ Le rapport HTML local se trouve dans
 JaCoCo et annulation, vérifier leur exécution sur Java 17 et récupérer
 l'artefact CI.
 
+## 6. Mutation testing avec PIT
+
+### Pourquoi une nouvelle méthode
+
+Les parties précédentes utilisent toutes la même méthode : des tests
+automatisés mesurés par JaCoCo. JaCoCo indique quelles lignes ont été
+**exécutées**, mais pas si les tests **détectent une erreur** dans ces lignes.
+Un test qui appelle une méthode sans vérifier son résultat augmente la
+couverture sans rien protéger.
+
+Le mutation testing répond à cette question. L'outil crée des **mutants** :
+des copies du code contenant chacune une petite erreur (appel supprimé,
+condition inversée, valeur de retour remplacée par `null` ou `""`, etc.). Il
+lance les tests sur chaque mutant :
+
+- si au moins un test échoue, le mutant est **tué** (*killed*) : les tests ont
+  détecté l'erreur ;
+- si tous les tests passent, le mutant **survit** (*survived*) : l'erreur
+  passerait inaperçue ;
+- si aucun test n'exécute la ligne, le mutant est **sans couverture**
+  (*no coverage*).
+
+Les mutants n'existent qu'en mémoire : le code source n'est pas modifié.
+
+### Mise en place
+
+Nous avons ajouté au `pom.xml` le plugin PIT `1.31.0` et son extension
+JUnit 5 (`pitest-junit5-plugin` `1.2.3`). Le plugin n'est rattaché à aucune
+phase Maven : `clean verify` et la CI restent inchangés, et l'analyse se lance
+à la demande. Nous l'avons limitée aux deux services dont la couverture
+JaCoCo est la plus élevée, avec leurs tests unitaires :
+
+| Classe visée | Tests utilisés | Lignes JaCoCo |
+|---|---|---:|
+| `CoordinationEventService` | `CoordinationEventServiceTest` | 100 % |
+| `IncidentImpactService` | `IncidentImpactServiceTest` | 95,5 % |
+
+Commande, depuis `service-coordination-transport` (environ 30 secondes, sous
+Java 25) :
+
+```bash
+sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage
+```
+
+Le rapport est produit dans `target/pit-reports/` (HTML et CSV).
+
+### Résultats
+
+![Rapport PIT — résumé du projet](service-coordination-transport/figures/fig_6_3_pit_summary.png)
+
+![Rapport PIT — détail par classe](service-coordination-transport/figures/fig_6_4_pit_classes.png)
+
+| Classe | Lignes (PIT) | Mutants | Tués | Survivants | Sans couverture | Score de mutation | *Test strength* |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `CoordinationEventService` | 95/95 (100 %) | 32 | 28 | 1 | 3 | **88 %** | 97 % |
+| `IncidentImpactService` | 106/111 (95 %) | 44 | 34 | 8 | 2 | **77 %** | 81 % |
+| **Total** | 201/206 (98 %) | 76 | 62 | 9 | 5 | **82 %** | 87 % |
+
+Le *test strength* ne compte que les mutants exécutés par les tests
+(62/71) : il mesure la qualité des assertions là où le code est couvert. PIT
+compte les lignes un peu différemment de JaCoCo (111 au lieu de 110 pour
+`IncidentImpactService`).
+
+Le résultat principal : `IncidentImpactService` est couvert à 95 % des lignes,
+mais ses tests ne détectent que 77 % des erreurs introduites.
+
+### Analyse des mutants survivants
+
+![Rapport PIT — mutations d'IncidentImpactService](service-coordination-transport/figures/fig_6_5_pit_incident_mutations.png)
+
+*Lignes en rouge : mutants survivants ou sans couverture. Les appels aux
+services G5 et au référentiel véhicules (lignes 133, 135, 147) sont bien
+vérifiés : leur suppression est détectée.*
+
+Les neuf survivants se répartissent en deux familles.
+
+**1. Journal de supervision non vérifié (6 mutants).** La suppression des
+appels à `SupervisionLogService.add` (lignes 122, 137, 149, 155, 179) n'est
+détectée par aucun test. Le cas le plus significatif est la ligne 121 : PIT
+supprime **l'appel entier à `handleRejete`** et le test du statut `REJETE`
+passe toujours. Ce test vérifie seulement qu'aucune alerte n'est envoyée ;
+or, pour une fausse alerte, la seule trace laissée par le service est
+justement l'entrée de journal. Le test ne distingue donc pas « `REJETE` a été
+traité » de « rien n'a été fait ».
+
+**2. Contenu JSON non vérifié (3 mutants).** `buildPayloadJson` et
+`writeJson` (dans les deux services) peuvent renvoyer une chaîne vide sans
+qu'aucun test n'échoue : aucun test ne contrôle le `payloadJson` enregistré.
+
+Les cinq mutants sans couverture correspondent aux zones déjà signalées par
+JaCoCo : fournisseurs d'exception `orElseThrow` de `CoordinationEventService`,
+véhicule absent dans `resolveMission` et erreur de sérialisation dans
+`buildPayloadJson`.
+
+### Ce que cela apporte
+
+- La couverture de lignes surestime la qualité des tests : 95 % de lignes
+  pour 77 % de mutants tués.
+- PIT désigne précisément les assertions manquantes, ligne par ligne, ce que
+  JaCoCo ne fait pas.
+- Les effets métier principaux (alerte G5, état du véhicule, choix de la
+  mission) sont bien protégés ; les faiblesses portent sur la traçabilité
+  (journal) et les données enregistrées (JSON).
+
+### Limites
+
+- L'analyse ne porte que sur deux classes ; l'étendre à tout le projet serait
+  beaucoup plus long, surtout avec les tests Spring.
+- Les mutateurs utilisés sont ceux par défaut de PIT ; d'autres familles de
+  mutations existent.
+- Un mutant survivant n'est pas toujours un défaut de test : certains peuvent
+  être équivalents au code d'origine. Ici, les neuf survivants modifient un
+  comportement observable (journal, JSON enregistré).
+
+### Prochaine étape
+
+Renforcer les tests sur les deux familles identifiées : capturer l'entité
+passée à `save` pour vérifier le `payloadJson`, et vérifier l'entrée de
+journal attendue pour `CONFIRME`, `RESOLU`, `REJETE` et un statut inconnu.
+Relancer ensuite PIT pour comparer avant et après.
+
 ## Ce qu'il reste à faire
 
 - Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
@@ -446,6 +569,8 @@ l'artefact CI.
   utilisé Java 25).
 - Demander à l'équipe si l'enregistrement en double d'un même message G9 est
   voulu.
+- Renforcer les tests d'après les mutants survivants (journal de supervision,
+  `payloadJson`), puis relancer PIT pour une comparaison avant/après.
 - Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
   (`ScheduleDelayDetector`, cooldown, processeur), puis les intégrations et
   contrôleurs, en privilégiant les règles métier.
@@ -485,6 +610,9 @@ sh mvnw -B -Dtest=CoordinationEventServiceTest test
 
 # Tests unitaires du service d'impact des incidents G9
 sh mvnw -B -Dtest=IncidentImpactServiceTest test
+
+# Mutation testing (PIT) sur IncidentImpactService et CoordinationEventService
+sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
