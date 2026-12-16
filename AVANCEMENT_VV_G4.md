@@ -183,6 +183,8 @@ Les changements de code portent uniquement sur les tests :
   reçu deux fois (partie 7).
 - `pom.xml` : ajout du plugin PIT (mutation testing), lancé uniquement à la
   demande, sans effet sur `verify` ni sur la CI.
+- `pom.xml` : ajout du plugin SpotBugs (analyse statique, partie 8), lui aussi
+  lancé uniquement à la demande.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
 obtenus avec Java 21 et le profil de test utilisant H2, sauf la mesure de la
@@ -677,6 +679,217 @@ véhicule resterait signalé en incident. Ces hypothèses, tirées de la lecture
 code, ne peuvent être vérifiées que sur PostgreSQL : c'est l'objet de l'étape
 suivante.
 
+## 8. Analyse statique avec SpotBugs
+
+### Pourquoi une nouvelle méthode
+
+Toutes les méthodes utilisées jusqu'ici sont **dynamiques** : tests, JaCoCo et
+PIT exécutent le code. Elles ne disent rien des lignes qu'aucun test
+n'exécute, soit environ 60 % du projet (les contrôleurs et les intégrations
+sont couverts à 10 % et 12 % environ). L'**analyse statique** examine le code
+sans l'exécuter. SpotBugs lit le bytecode compilé et y recherche environ 400
+motifs de bugs connus : déréférencement possible de `null`, valeur de retour
+ignorée, synchronisation incorrecte, `equals` et `hashCode` incohérents, etc.
+
+### Mise en place
+
+Nous avons ajouté au `pom.xml` le plugin `spotbugs-maven-plugin` `4.10.5.0`.
+Comme PIT, il n'est rattaché à aucune phase Maven : `clean verify` et la CI
+restent inchangés. L'effort est réglé sur `Max` (analyse la plus poussée) ; le
+seuil reste celui par défaut, qui ne retient que les alertes de priorité
+moyenne ou haute.
+
+Commandes, depuis `service-coordination-transport`, sous Java 21.0.13.1 :
+
+```bash
+sh mvnw -B clean compile spotbugs:spotbugs   # analyse, résultat dans target/spotbugsXml.xml
+sh mvnw -B spotbugs:gui                      # interface graphique pour parcourir les alertes
+```
+
+Le premier essai a échoué avec `No plugin found for prefix 'spotbugs'` : la
+commande avait été lancée depuis la racine du dépôt, qui n'a pas de
+`pom.xml`. Maven doit être lancé dans le dossier du module ; le journal affiche
+alors `Building SGITU G4 — Coordination des transports`.
+
+### Premier résultat : 3 alertes
+
+![SpotBugs — alertes de priorité moyenne](service-coordination-transport/figures/fig_8_1_spotbugs_summary.png)
+
+*SpotBugs signale 3 alertes de priorité moyenne : un déréférencement possible
+de `null` (catégorie Correctness) et deux synchronisations sur un objet de
+`java.util.concurrent` (Multithreaded correctness).*
+
+### Alerte 1 : `lineCode` peut lever une `NullPointerException`
+
+![SpotBugs — déréférencement possible de null dans lineCode](service-coordination-transport/figures/fig_8_2_spotbugs_linecode_null.png)
+
+*La ligne 125 de `G5ContractNotificationService` est surlignée. SpotBugs
+précise lui-même qu'il ne peut pas savoir si la branche fautive est
+atteignable.*
+
+```java
+private static String lineCode(Ligne ligne) {
+    return ligne != null && StringUtils.hasText(ligne.getCode())
+            ? ligne.getCode()
+            : String.valueOf(ligne.getId());
+}
+```
+
+Quand `ligne` vaut `null`, la condition est fausse et c'est la seconde branche
+qui s'exécute : elle appelle `ligne.getId()` et lève une
+`NullPointerException`. La vérification `ligne != null` protège la mauvaise
+branche.
+
+Pour savoir si le cas peut se produire, nous avons cherché les appelants. Deux
+des trois appels (dans `post` et `postMissionFinDeService`) transmettent
+`mission.getLigne()` sans vérification ; le troisième
+(`postVehicleBreakdown`) vérifie la ligne avant l'appel. Or l'entité `Mission`
+déclare sa ligne obligatoire (`@ManyToOne(optional = false)`) : une mission
+enregistrée en base a toujours une ligne.
+
+**Verdict : vrai positif, mais latent.** L'erreur de logique est réelle, mais
+elle ne peut pas se produire aujourd'hui. Elle apparaîtrait si une mission
+sans ligne était transmise, par exemple si la ligne devenait facultative.
+
+### Alertes 2 et 3 : synchronisation sur une `ConcurrentLinkedDeque`
+
+`SupervisionLogService` garde les derniers journaux en mémoire dans une
+`ConcurrentLinkedDeque`, et ses méthodes `add` et `recent` y accèdent dans un
+bloc `synchronized (buffer)`. SpotBugs signale ce mélange : les collections de
+`java.util.concurrent` gèrent leur propre concurrence sans verrou, et un bloc
+`synchronized` posé sur elles ne se coordonne pas avec leurs opérations
+internes. C'est souvent le signe d'une protection mal comprise.
+
+Ici, les deux seuls accès au tampon sont dans un bloc `synchronized` : l'ajout
+d'une entrée suivi de la suppression des plus anciennes reste donc atomique.
+**Verdict : pas de bug, mais une redondance.** Une simple `ArrayDeque`
+protégée par le même verrou suffirait. Elle serait aussi plus efficace :
+`size()`, appelée à chaque tour de la boucle de nettoyage, parcourt toute la
+`ConcurrentLinkedDeque`, alors qu'elle est immédiate sur une `ArrayDeque`.
+
+### Alertes de faible priorité : 11 alertes au total
+
+Pour ne rien laisser de côté, nous avons relancé l'analyse en abaissant le
+seuil :
+
+```bash
+sh mvnw -B clean compile spotbugs:spotbugs -Dspotbugs.threshold=Low
+sh mvnw -B spotbugs:gui
+```
+
+Le seuil n'est volontairement pas fixé dans le `pom.xml` : une valeur écrite
+dans le `pom.xml` l'emporterait sur l'option `-D` de la ligne de commande.
+
+![SpotBugs — toutes les alertes, seuil abaissé](service-coordination-transport/figures/fig_8_3_spotbugs_low_threshold.png)
+
+*Avec le seuil abaissé, SpotBugs signale 11 alertes : aux 3 alertes
+précédentes s'ajoutent 8 alertes de faible priorité, en internationalisation
+(3), performance (2) et code douteux (3).*
+
+**`toUpperCase()` sans locale (3 alertes, internationalisation).**
+`G9IncidentStatut.fromRaw`, `CoordinationDetectionUtils.isG7BreakdownStatut` et
+`VehiculeReferentielService.parseStatutG7` mettent en majuscules les statuts
+reçus de G7 et G9 avec `toUpperCase()`, qui dépend de la langue configurée sur
+la machine. Nous avons vérifié l'effet avec un petit programme Java :
+
+```text
+fr_US -> CONFIRME | contains("CONFIRM")=true
+tr_TR -> CONFİRME | contains("CONFIRM")=false
+```
+
+En turc, le `i` minuscule devient un `İ` pointé. Sur un serveur configuré en
+turc, un statut `confirme` envoyé en minuscules par G9 ne serait donc plus
+reconnu : il serait classé comme statut non géré, sans alerte G5. **Verdict :
+vrai défaut, mais peu probable** : il faut à la fois un serveur en turc et un
+statut écrit en minuscules. La correction est simple :
+`toUpperCase(Locale.ROOT)`.
+
+**Exception attrapée trop largement (3 alertes, code douteux).** SpotBugs
+signale des blocs `catch (Exception e)`, qui attrapent aussi les erreurs
+d'exécution imprévues.
+
+- Dans les consommateurs Kafka G7 et G9, toute erreur est journalisée comme
+  `Payload rejeté`, puis le message est abandonné. Cela inclut une erreur de
+  base de données, comme le doublon refusé par l'index unique de la partie 7,
+  ou un bug du code : l'erreur est alors présentée comme un message invalide
+  de G7 ou G9. **Verdict : problème de conception.** Un message valide peut
+  être perdu, et le journal en donne une fausse explication.
+- Dans `IntegrationHealthProbe.ping`, toute erreur signifie que le service
+  interrogé est indisponible (`DOWN`). **Verdict : comportement voulu.**
+
+**Performance (2 alertes).**
+
+- `G5NotificationClient.dispatchFallback` serait une méthode privée jamais
+  appelée. En réalité, Resilience4j l'appelle par réflexion quand le circuit
+  vers G5 est ouvert : elle est désignée par
+  `@CircuitBreaker(fallbackMethod = "dispatchFallback")`. **Verdict : faux
+  positif.** Une analyse statique ne voit pas les appels faits par réflexion ;
+  les auteurs l'avaient d'ailleurs anticipé avec `@SuppressWarnings("unused")`.
+- Dans `G3UserClient`, `new TypeReference<>() {}` crée une classe anonyme qui
+  garde une référence vers l'objet englobant. C'est l'écriture habituelle avec
+  Jackson. **Verdict : négligeable.**
+
+### Le bruit de Lombok
+
+Le projet utilise beaucoup Lombok : 55 des 142 fichiers Java de production
+utilisent `@Getter`, `@Setter` ou `@Data`. Ces accesseurs générés déclenchent
+habituellement de nombreuses alertes `EI_EXPOSE_REP` (un getter renvoie un
+objet interne modifiable) et `EI_EXPOSE_REP2` (un setter conserve une référence
+vers un objet modifiable reçu de l'extérieur). Nous avions prévu de les
+filtrer, mais le premier résultat n'en contenait aucune.
+
+L'explication se trouve dans le bytecode : Lombok marque les méthodes qu'il
+génère avec l'annotation `@lombok.Generated` (vérifié avec `javap` sur
+`MissionIncidentImpact.getMission()`), et SpotBugs ignore le code portant une
+annotation `@Generated`. Pour mesurer ce bruit, nous avons désactivé
+temporairement l'annotation avec un fichier `lombok.config`, relancé
+l'analyse, puis supprimé le fichier :
+
+```bash
+echo "lombok.addLombokGeneratedAnnotation = false" > lombok.config
+sh mvnw -B clean compile spotbugs:spotbugs
+sh mvnw -B spotbugs:gui
+rm lombok.config
+```
+
+![SpotBugs — résultat sans l'annotation @Generated de Lombok](service-coordination-transport/figures/fig_8_4_spotbugs_lombok_noise.png)
+
+*Sans l'annotation, au seuil par défaut, SpotBugs signale 162 alertes. 159
+sont dans la catégorie Malicious code vulnerability : 28 `EI_EXPOSE_REP` et
+131 `EI_EXPOSE_REP2`, toutes sur des accesseurs générés. Les 3 alertes
+analysées plus haut restent présentes.*
+
+| Exécution (seuil par défaut) | Alertes | Dont accesseurs Lombok |
+|---|---:|---:|
+| Configuration du projet (`@Generated` présent) | 3 | 0 |
+| `@Generated` désactivé | 162 | 159 |
+
+Sans l'annotation, 98 % des alertes (159 sur 162) seraient du bruit, et les 3
+alertes utiles seraient difficiles à repérer. Grâce à l'annotation, aucun
+fichier d'exclusion n'est nécessaire. C'est aussi plus précis qu'un filtre :
+exclure `EI_EXPOSE_REP` pour tout le projet masquerait aussi ces alertes dans
+le code écrit à la main. L'annotation a un autre effet : JaCoCo s'en sert
+également pour exclure le code Lombok de la couverture. Le fichier
+`lombok.config` ne doit donc pas rester dans le projet, sous peine de fausser
+aussi les mesures de la partie 4.
+
+### Bilan des 11 alertes
+
+| Verdict | Alertes | Nombre |
+|---|---|---:|
+| Vrai défaut | `lineCode` (latent), `toUpperCase()` sans locale (×3) | 4 |
+| Problème de conception | `catch (Exception)` des consommateurs Kafka G7 et G9 | 2 |
+| Redondance sans bug | `synchronized` sur `ConcurrentLinkedDeque` (×2) | 2 |
+| Faux positif ou négligeable | `dispatchFallback`, `TypeReference`, `ping` | 3 |
+
+SpotBugs produit peu d'alertes sur ce projet, et la plupart sont utiles :
+8 sur 11 désignent un vrai défaut ou un point de conception à discuter. Il
+trouve des erreurs qu'aucun test n'avait relevées, notamment dans du code
+jamais exécuté par les tests. Ses limites apparaissent aussi : il ne sait pas
+si une branche est atteignable (`lineCode`) et ne voit pas les appels faits
+par réflexion (`dispatchFallback`). Chaque alerte demande donc une lecture du
+code avant de conclure.
+
 ## Ce qu'il reste à faire
 
 - Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
@@ -688,8 +901,7 @@ suivante.
 - Vérifier sur PostgreSQL réel (Testcontainers), avec le script SQL du
   projet, le comportement d'un message reçu deux fois et d'un `RESOLU` après
   un `CONFIRME` de même référence.
-- Ajouter une analyse statique du code (SpotBugs, puis PMD et sa détection de
-  code dupliqué CPD).
+- Ajouter PMD et sa détection de code dupliqué (CPD).
 - Si le temps le permet, couvrir les cinq mutants PIT sans couverture
   (véhicule absent, erreur de sérialisation, `orElseThrow`).
 - Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
@@ -737,6 +949,13 @@ sh mvnw -B -Dtest='IncidentImpactServiceTest#memeMessageConfirmeRecuDeuxFoisEstT
 
 # Mutation testing (PIT) sur IncidentImpactService et CoordinationEventService
 sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage
+
+# Analyse statique (SpotBugs), puis interface graphique des résultats
+sh mvnw -B clean compile spotbugs:spotbugs
+sh mvnw -B spotbugs:gui
+
+# SpotBugs avec les alertes de faible priorité
+sh mvnw -B clean compile spotbugs:spotbugs -Dspotbugs.threshold=Low
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
