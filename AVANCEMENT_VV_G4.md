@@ -165,18 +165,21 @@ Les changements de code portent uniquement sur les tests :
 - `LigneApiIntegrationTest` : l'assertion de liste ne dépend plus de l'ordre ;
 - `MissionVehicleConflictIntegrationTest` : ajout d'un scénario de clôture
   invalide avec vérification de l'état conservé, et du chemin nominal avec
-  vérification de l'état et de la date de fin après relecture ; ajout des
-  scénarios d'annulation d'une mission planifiée et de refus d'annulation
-  après clôture.
+  vérification de l'état et de la date de fin après relecture ; ajout du
+  scénario d'annulation d'une mission planifiée.
 - `RouteDeviationDetectorTest` : ajout de cinq tests unitaires couvrant le
   seuil de déviation, les coordonnées absentes, l'absence de trajet et les
   arrêts sans coordonnées.
 - `CoordinationEventServiceTest` : quinze tests unitaires sur la création,
   les recherches et filtres, les détections, la panne avec ou sans mission,
   l'annulation, la publication et les principaux chemins d'erreur.
+- `IncidentImpactServiceTest` : neuf méthodes (onze exécutions) sur les
+  statuts G9 `CONFIRME`, `RESOLU`, `REJETE` et inconnu, les entrées invalides,
+  la demande manuelle et les consultations.
 
 Aucun code de production n'a été modifié. Les résultats rapportés ici ont été
-obtenus avec Java 21 et le profil de test utilisant H2. La validation sous
+obtenus avec Java 21 et le profil de test utilisant H2, sauf la mesure de la
+partie 5 (Java 25, voir cette partie). La validation sous
 Java 17 a ensuite été vérifiée par le workflow G4 CI sur le commit `0aa701a` :
 le workflow a réussi et a exécuté les tests puis l'étape de packaging avec
 Temurin Java 17. Ce résultat ne couvre pas les changements ultérieurs
@@ -322,9 +325,89 @@ Le package `service` progresse de **19,1 % à 28,4 %** des lignes et de
 **13,7 % à 18,3 %** des branches. À l'échelle du projet, le `clean verify`
 complet atteint **32,7 %** de lignes et **19,9 %** de branches.
 
-Nous poursuivrons service par service avec `IncidentImpactService` (statuts
-G9 et effets associés), puis les autres services métier peu couverts. Chaque
-lot sera testé et mesuré avant de passer au suivant.
+## 5. Tests unitaires d'IncidentImpactService
+
+Avant ce lot, `IncidentImpactService` n'était pas couvert (**0/110 lignes,
+0/36 branches**). La capture du package `service` présentée plus haut
+(partie 4) le montre déjà à 0 % ; les tests ajoutés ensuite pour
+`CoordinationEventService` ne l'ont pas exécuté.
+
+Ce service enregistre l'impact des incidents G9 sur les missions et déclenche
+les effets associés. Nous avons ajouté
+`IncidentImpactServiceTest` : 9 méthodes de test, soit **11 exécutions** avec
+les tests paramétrés. Les dépôts et les intégrations (G5, G7, G9, référentiel
+véhicules, journal de supervision) sont simulés avec Mockito.
+
+| Scénario | Ce qui est vérifié |
+|---|---|
+| `CONFIRME` | Alerte G5, véhicule signalé en incident, choix de la mission en cours, de la ligne et du libellé |
+| `RESOLU` | Retour du véhicule à la normale, avec ou sans mission en cours ; aucune alerte G5 |
+| `REJETE` ou statut inconnu | Enregistrement de l'impact sans autre action |
+| Entrées invalides | Référence vide ou mission inexistante refusée, sans effet de bord |
+| Demande manuelle | Accusé de réception envoyé à G9, alerte G5 et véhicule signalé |
+| Consultations | Ressources présentes et absentes (`findAll`, `findById`, `findByMissionId`) |
+
+Commandes lancées depuis `service-coordination-transport` :
+
+```bash
+sh mvnw -B -Dtest=IncidentImpactServiceTest test
+sh mvnw -B clean verify
+```
+
+Résultats :
+
+```text
+Test ciblé : Tests run: 11, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS
+Suite complète : Tests run: 55, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS
+```
+
+![Rapport JaCoCo du package service après les tests d'IncidentImpactService](service-coordination-transport/figures/fig_5_7_jacoco_incident_after.png)
+
+*Package `service` après le `clean verify` complet : `IncidentImpactService`
+est à 96 % des instructions et 83 % des branches ; le package atteint 35 % des
+instructions et 29 % des branches (612 lignes manquées sur 1 002).*
+
+![Rapport JaCoCo des méthodes d'IncidentImpactService](service-coordination-transport/figures/fig_5_8_jacoco_incident_methods.png)
+
+*Toutes les méthodes d'`IncidentImpactService` sont exécutées (16/16, y compris
+les lambdas). Les écarts restants se trouvent dans `writeJson` (38 %),
+`resolveMission`, `buildPayloadJson`, `handleConfirme` et `handleResolu`.*
+
+| Mesure (JaCoCo) | Avant (44 tests) | Après (55 tests) |
+|---|---:|---:|
+| Lignes d'`IncidentImpactService` | 0 / 110 (**0 %**) | 105 / 110 (**95,5 %**) |
+| Branches d'`IncidentImpactService` | 0 / 36 (**0 %**) | 30 / 36 (**83,3 %**) |
+| Lignes du package `service` | **28,4 %** | 390 / 1 002 (**38,9 %**) |
+| Branches du package `service` | **18,3 %** | 78 / 262 (**29,8 %**) |
+| Lignes du projet | 677 / 2 068 (**32,7 %**) | 796 / 2 069 (**38,5 %**) |
+| Branches du projet | 113 / 569 (**19,9 %**) | 149 / 569 (**26,2 %**) |
+| Instructions du projet | 3 199 / 9 280 (**34,5 %**) | 3 702 / 9 280 (**39,9 %**) |
+| Méthodes du projet | 132 / 420 (**31,4 %**) | 149 / 420 (**35,5 %**) |
+
+Le code de production n'a pas été modifié. Le total de lignes passe de 2 068 à
+2 069 car cette mesure a été compilée avec un autre JDK (voir ci-dessous) ;
+l'écart d'une ligne ne change pas les pourcentages de façon significative.
+
+**Environnement de cette mesure.** Seul le JRE 21 est installé sur la machine
+(pas de `javac`), Maven a donc utilisé **Java 25.0.5.1** (compilation en
+`release 17`). JaCoCo 0.8.12 ne sait pas instrumenter les classes du JDK 25
+(`Unsupported class file major version 69`) : ces erreurs s'affichent dans la
+console mais ne concernent pas les classes de l'application, et les tests
+passent. Une nouvelle mesure sous Java 17/21 (CI) reste à faire.
+
+Les 5 lignes et 6 branches non couvertes correspondent aux erreurs de
+sérialisation JSON et à quelques cas limites (véhicule absent, par exemple).
+
+**Limites.** Ces tests unitaires ne valident ni Kafka, ni la base réelle, ni
+les services G5, G7 et G9. À la lecture du code, `recordFromG9Kafka` ne
+vérifie pas si la référence G9 a déjà été enregistrée : un même message reçu
+deux fois créerait deux impacts et renverrait l'alerte G5.
+`findByG9ReferenceIncident` existe dans le dépôt mais n'est pas utilisé. Ce cas
+n'est pas encore testé ; nous devons demander à l'équipe si ce comportement
+est voulu avant de modifier le code.
+
+Nous poursuivrons avec les autres services métier peu couverts. Chaque lot
+sera testé et mesuré avant de passer au suivant.
 
 Après les services, les prochains lots envisagés sont :
 
@@ -359,8 +442,11 @@ l'artefact CI.
 
 - Vérifier après push le rapport produit par la CI Java 17. Ne pas ajouter de
   seuil avant d'avoir stabilisé davantage les scénarios.
-- Continuer service par service avec `IncidentImpactService`, puis les autres
-  services peu couverts. Ensuite, reprendre les tests de détection
+- Refaire la mesure sous Java 17/21 (le dernier `clean verify` local a
+  utilisé Java 25).
+- Demander à l'équipe si l'enregistrement en double d'un même message G9 est
+  voulu.
+- Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
   (`ScheduleDelayDetector`, cooldown, processeur), puis les intégrations et
   contrôleurs, en privilégiant les règles métier.
 - Étudier, selon le temps disponible, les tests d'intégration PostgreSQL,
@@ -396,6 +482,9 @@ sh mvnw -B -Dtest=RouteDeviationDetectorTest test
 
 # Tests unitaires du service des événements de coordination
 sh mvnw -B -Dtest=CoordinationEventServiceTest test
+
+# Tests unitaires du service d'impact des incidents G9
+sh mvnw -B -Dtest=IncidentImpactServiceTest test
 ```
 
 Les avertissements Mockito/Java Agent apparus pendant certaines exécutions ne
