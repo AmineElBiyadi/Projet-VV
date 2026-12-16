@@ -206,6 +206,15 @@ class CoordinationEventServiceTest {
 		verify(g1MissionLifecyclePublisher).publishDelayAlert(mission, 12, "Incident sur le trajet");
 		verify(g5ContractNotificationService).postDelayAlert(mission, 12, "Incident sur le trajet");
 		verify(kafkaPublisher).publish(response);
+
+		// Le JSON sérialisé est bien celui enregistré avec l'événement.
+		assertEquals("{\"serialized\":true}", response.getPayloadJson());
+		ArgumentCaptor<Object> payloadCaptor = ArgumentCaptor.forClass(Object.class);
+		verify(objectMapper).writeValueAsString(payloadCaptor.capture());
+		Map<?, ?> payload = (Map<?, ?>) payloadCaptor.getValue();
+		assertEquals(12, payload.get("retardMinutes"));
+		assertEquals("Incident sur le trajet", payload.get("cause"));
+		assertEquals(Map.of("statut", "EN_SERVICE"), payload.get("vehiculeStatut"));
 	}
 
 	@Test

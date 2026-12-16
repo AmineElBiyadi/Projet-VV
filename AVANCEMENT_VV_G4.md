@@ -176,6 +176,9 @@ Les changements de code portent uniquement sur les tests :
 - `IncidentImpactServiceTest` : neuf méthodes (onze exécutions) sur les
   statuts G9 `CONFIRME`, `RESOLU`, `REJETE` et inconnu, les entrées invalides,
   la demande manuelle et les consultations.
+- `IncidentImpactServiceTest` et `CoordinationEventServiceTest` : assertions
+  ajoutées sur le journal de supervision et le `payloadJson` après l'analyse
+  PIT (partie 6).
 - `pom.xml` : ajout du plugin PIT (mutation testing), lancé uniquement à la
   demande, sans effet sur `verify` ni sur la CI.
 
@@ -554,12 +557,52 @@ véhicule absent dans `resolveMission` et erreur de sérialisation dans
   être équivalents au code d'origine. Ici, les neuf survivants modifient un
   comportement observable (journal, JSON enregistré).
 
-### Prochaine étape
+### Renforcement des tests à partir des mutants survivants
 
-Renforcer les tests sur les deux familles identifiées : capturer l'entité
-passée à `save` pour vérifier le `payloadJson`, et vérifier l'entrée de
-journal attendue pour `CONFIRME`, `RESOLU`, `REJETE` et un statut inconnu.
-Relancer ensuite PIT pour comparer avant et après.
+À partir des deux familles identifiées, nous avons ajouté des **assertions**
+aux tests existants, sans créer de nouveau test ni modifier le code de
+production :
+
+| Test | Assertion ajoutée | Mutants visés |
+|---|---|---|
+| `CONFIRME` (Kafka) | Contenu du `payloadJson` (référence, statut, véhicule, message brut) et entrées de journal « impact enregistré » et « perturbation active » | `buildPayloadJson`, journal lignes 137 et 179 |
+| `RESOLU` | Entrée de journal `RESOLU ref=…` | Journal ligne 149 |
+| `REJETE` / statut inconnu | Entrée `INFO … REJETE ref=…` ou `WARN … Statut G9 non géré` (test paramétré avec `@CsvSource`) | Appel à `handleRejete` (ligne 121), journal lignes 122 et 155 |
+| Demande manuelle | Contenu du `payloadJson` (référence, résumé, statut G7 du véhicule) | `writeJson` d'`IncidentImpactService` |
+| Retard (`CoordinationEventService`) | `payloadJson` de la réponse et données sérialisées (`retardMinutes`, `cause`, `vehiculeStatut`) | `writeJson` de `CoordinationEventService` |
+
+Le test `REJETE` vérifie maintenant la seule trace laissée par une fausse
+alerte : il distingue « le statut a été traité » de « rien n'a été fait ».
+
+La suite complète passe toujours : **55 tests, aucun échec ni erreur**
+(`clean verify`, BUILD SUCCESS). Nous avons ensuite relancé PIT avec la même
+configuration.
+
+![Rapport PIT après renforcement — résumé](service-coordination-transport/figures/fig_6_6_pit_summary_after.png)
+
+![Rapport PIT après renforcement — détail par classe](service-coordination-transport/figures/fig_6_7_pit_classes_after.png)
+
+| Mesure PIT | Avant | Après |
+|---|---:|---:|
+| Mutants tués | 62 / 76 (**82 %**) | 71 / 76 (**93 %**) |
+| Mutants survivants | 9 | **0** |
+| Mutants sans couverture | 5 | 5 |
+| *Test strength* | 62 / 71 (**87 %**) | 71 / 71 (**100 %**) |
+| `IncidentImpactService` | 34 / 44 (**77 %**) | 42 / 44 (**95 %**) |
+| `CoordinationEventService` | 28 / 32 (**88 %**) | 29 / 32 (**91 %**) |
+| Couverture de lignes (PIT) | 201 / 206 (98 %) | 201 / 206 (98 %) |
+
+![Rapport PIT après renforcement — mutations d'IncidentImpactService](service-coordination-transport/figures/fig_6_8_pit_incident_mutations_after.png)
+
+*Les lignes 121, 122, 137, 149, 155 et 179, rouges lors de la première
+analyse, sont maintenant tuées. La ligne 187 (véhicule absent dans
+`resolveMission`) reste sans couverture.*
+
+La couverture de lignes n'a pas changé, mais le score de mutation est passé
+de 82 % à 93 % : les mêmes lignes sont exécutées, et les tests détectent
+désormais les erreurs qu'on y introduit. Les cinq mutants restants ne sont
+exécutés par aucun test (fournisseurs d'exception `orElseThrow`, véhicule
+absent, erreur de sérialisation). Nous ne les avons pas ciblés dans ce lot.
 
 ## Ce qu'il reste à faire
 
@@ -569,8 +612,8 @@ Relancer ensuite PIT pour comparer avant et après.
   utilisé Java 25).
 - Demander à l'équipe si l'enregistrement en double d'un même message G9 est
   voulu.
-- Renforcer les tests d'après les mutants survivants (journal de supervision,
-  `payloadJson`), puis relancer PIT pour une comparaison avant/après.
+- Si le temps le permet, couvrir les cinq mutants PIT sans couverture
+  (véhicule absent, erreur de sérialisation, `orElseThrow`).
 - Continuer avec les autres services peu couverts. Ensuite, reprendre les tests de détection
   (`ScheduleDelayDetector`, cooldown, processeur), puis les intégrations et
   contrôleurs, en privilégiant les règles métier.

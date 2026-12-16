@@ -1,5 +1,6 @@
 package com.sgitu.g4.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.sgitu.g4.dto.DetectIncidentRequest;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -25,10 +27,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -42,17 +47,18 @@ class IncidentImpactServiceTest {
 	@Mock VehiculeReferentielService vehicules;
 	@Mock SupervisionLogService logs;
 
+	private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+
 	IncidentImpactService service;
 
 	@BeforeEach
 	void setUp() {
-		service = new IncidentImpactService(impactRepository, missionRepository,
-				new ObjectMapper().registerModule(new JavaTimeModule()),
+		service = new IncidentImpactService(impactRepository, missionRepository, objectMapper,
 				g7VehicleClient, g9IncidentClient, g5, vehicules, logs);
 	}
 
 	@Test
-	void confirmeAlerteG5EtMarqueLeVehiculeSurLaMissionEnCours() {
+	void confirmeAlerteG5EtMarqueLeVehiculeSurLaMissionEnCours() throws Exception {
 		echoSave();
 		missions(mission(1L, StatutMission.PLANIFIEE), mission(2L, StatutMission.EN_COURS));
 		G9IncidentKafkaMessage message = message("CONFIRME");
@@ -65,6 +71,17 @@ class IncidentImpactServiceTest {
 		assertEquals(Instant.parse("2026-01-02T10:30:00Z"), response.getOccurredAt());
 		verify(g5).postIncidentConfirmed("L1", "Panne moteur");
 		verify(vehicules).markIncidentFromG9("BUS-1");
+
+		// Le message G9 d'origine est conservé dans payloadJson.
+		JsonNode payload = objectMapper.readTree(response.getPayloadJson());
+		assertEquals("REF-1", payload.get("referenceIncident").asText());
+		assertEquals("CONFIRME", payload.get("g9Statut").asText());
+		assertEquals("BUS-1", payload.get("vehiculeId").asText());
+		assertEquals("raw", payload.get("rawMessage").asText());
+
+		// Traçabilité : enregistrement de l'impact puis perturbation active.
+		verify(logs).add("INFO", "INCIDENT-G9", "Impact enregistré mission=2 ref=REF-1 statut=CONFIRME");
+		verify(logs).add(eq("INFO"), eq("INCIDENT-G9"), contains("CONFIRME ref=REF-1"));
 	}
 
 	@Test
@@ -94,11 +111,15 @@ class IncidentImpactServiceTest {
 
 		verify(vehicules).markNormalAfterIncidentResolved("BUS-1", enCours);
 		verifyNoInteractions(g5);
+		verify(logs).add(eq("INFO"), eq("INCIDENT-G9"), contains("RESOLU ref=REF-1"));
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = { "REJETE", "INCONNU" })
-	void rejeteOuStatutInconnuEnregistreSansAction(String statut) {
+	@CsvSource({
+			"REJETE,  INFO, REJETE ref=REF-1",
+			"INCONNU, WARN, Statut G9 non géré ref=REF-1"
+	})
+	void rejeteOuStatutInconnuEnregistreSansAction(String statut, String niveau, String trace) {
 		echoSave();
 		missions();
 
@@ -106,6 +127,8 @@ class IncidentImpactServiceTest {
 
 		verify(impactRepository).save(any());
 		verifyNoInteractions(g5, vehicules);
+		// Sans action réseau, l'entrée de journal est la seule trace du traitement.
+		verify(logs).add(eq(niveau), eq("INCIDENT-G9"), contains(trace));
 	}
 
 	@Test
@@ -118,9 +141,10 @@ class IncidentImpactServiceTest {
 	}
 
 	@Test
-	void demandeManuelleAccuseReceptionAG9() {
+	void demandeManuelleAccuseReceptionAG9() throws Exception {
 		echoSave();
 		missions(mission(2L, StatutMission.EN_COURS));
+		when(g7VehicleClient.fetchStatus("BUS-1")).thenReturn(Map.of("statut", "EN_SERVICE"));
 		DetectIncidentRequest request = new DetectIncidentRequest();
 		request.setVehiculeId("BUS-1");
 		request.setIncidentReference("REF-1");
@@ -132,6 +156,12 @@ class IncidentImpactServiceTest {
 		verify(g9IncidentClient).acknowledgeCorrelation("REF-1", 10L);
 		verify(g5).postIncidentConfirmed("L1", "Choc");
 		verify(vehicules).markIncidentFromG9("BUS-1");
+
+		// La demande et l'état G7 du véhicule sont conservés dans payloadJson.
+		JsonNode payload = objectMapper.readTree(response.getPayloadJson());
+		assertEquals("REF-1", payload.get("incidentReference").asText());
+		assertEquals("Choc", payload.get("resume").asText());
+		assertEquals("EN_SERVICE", payload.get("vehiculeStatut").get("statut").asText());
 	}
 
 	@Test
