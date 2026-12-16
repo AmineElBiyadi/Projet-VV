@@ -161,6 +161,34 @@
 					</execution>
 				</executions>
 			</plugin>
+			<!-- Mutation testing, lancé à la demande : sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage -->
+			<plugin>
+				<groupId>org.pitest</groupId>
+				<artifactId>pitest-maven</artifactId>
+				<version>1.31.0</version>
+				<dependencies>
+					<dependency>
+						<groupId>org.pitest</groupId>
+						<artifactId>pitest-junit5-plugin</artifactId>
+						<version>1.2.3</version>
+					</dependency>
+				</dependencies>
+				<configuration>
+					<targetClasses>
+						<param>com.sgitu.g4.service.IncidentImpactService</param>
+						<param>com.sgitu.g4.service.CoordinationEventService</param>
+					</targetClasses>
+					<targetTests>
+						<param>com.sgitu.g4.service.IncidentImpactServiceTest</param>
+						<param>com.sgitu.g4.service.CoordinationEventServiceTest</param>
+					</targetTests>
+					<outputFormats>
+						<param>HTML</param>
+						<param>CSV</param>
+					</outputFormats>
+					<timestampedReports>false</timestampedReports>
+				</configuration>
+			</plugin>
 		</plugins>
 	</build>
 </project>
