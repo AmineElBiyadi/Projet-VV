@@ -1,4 +1,4 @@
 # Projet-VV
-Nom des deux membres de groupe : 
+Nom de binôme  : 
   - EL BIYADI Amine
   - MAKMANI Ayman
