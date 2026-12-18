@@ -2,6 +2,8 @@ package com.sgitu.g4.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sgitu.g4.dto.LigneRequest;
+import com.sgitu.g4.repository.LigneRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -15,17 +17,28 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.hamcrest.Matchers.hasItem;
 
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class LigneApiIntegrationTest {
 
+	private static final String TEST_LINE_CODE = "INT-L1";
+
 	@Autowired
 	private MockMvc mockMvc;
 
 	@Autowired
 	private ObjectMapper objectMapper;
+
+	@Autowired
+	private LigneRepository ligneRepository;
+
+	@AfterEach
+	void cleanupTestData() {
+		ligneRepository.findByCodeIgnoreCase(TEST_LINE_CODE).ifPresent(ligneRepository::delete);
+	}
 
 	@Test
 	void health_estPublic() throws Exception {
@@ -44,7 +57,7 @@ class LigneApiIntegrationTest {
 	@WithMockUser(username = "gestionnaire.reseau", roles = { "G4_OPERATOR" })
 	void creationLigne_nominal() throws Exception {
 		LigneRequest req = new LigneRequest();
-		req.setCode("INT-L1");
+		req.setCode(TEST_LINE_CODE);
 		req.setNom("Ligne test");
 		req.setDescription("desc");
 		req.setActive(true);
@@ -53,10 +66,10 @@ class LigneApiIntegrationTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(objectMapper.writeValueAsString(req)))
 				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.code").value("INT-L1"));
+				.andExpect(jsonPath("$.code").value(TEST_LINE_CODE));
 
 		mockMvc.perform(get("/api/g4/lignes"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$[0].code").value("INT-L1"));
+				.andExpect(jsonPath("$[*].code").value(hasItem(TEST_LINE_CODE)));
 	}
 }
