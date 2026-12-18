@@ -40,16 +40,3 @@ Kafka, tests de contrat entre groupes.
 - `service-coordination-transport/figures/` : captures des rapports des outils
 - `.github/workflows/g4-ci.yml` : la CI, qui lance les tests et garde le rapport de couverture
 
-## Lancer les vérifications
-
-Depuis le dossier `service-coordination-transport/` (Java 17 ou plus) :
-
-```bash
-sh mvnw -B clean verify                                           # tests + couverture JaCoCo
-sh mvnw -B test-compile org.pitest:pitest-maven:mutationCoverage  # test de mutation PIT
-sh mvnw -B clean compile spotbugs:spotbugs                        # SpotBugs
-sh mvnw -B clean compile pmd:pmd                                  # PMD
-sh mvnw -B pmd:cpd                                                # CPD (code copié)
-```
-
-Les rapports sont créés dans `target/` (par exemple `target/site/jacoco/index.html`).
